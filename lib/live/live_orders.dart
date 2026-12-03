@@ -156,6 +156,30 @@ class _LiveOrdersState extends State<LiveOrders> {
   // Row currently under the mouse (hover highlight), or null.
   int? webHover;
 
+  // ---- Web-only barcode-scan state (driven by live_orders_web.dart) ----
+  // «مسح متتالي»: when ON, each finished scan ADDS its matches to the current
+  // results (de-duplicated) and selects them, so a run of scanned orders is
+  // ready for a bulk action. Default OFF keeps the normal replace semantics.
+  // Android never sets or reads these; its search field is untouched.
+  bool webScanBulk = false;
+  // Transient feedback shown under the search box after a scan (added count /
+  // not-found / bulk hint). Informational only — it never blocks the next scan.
+  String? webScanStatus;
+  // Scanner keystroke burst detection. A HID scanner types the code far faster
+  // than a human, so a run of near-instant keystrokes followed by a short pause
+  // is a completed code. Manual typing (slower gaps) keeps the ordinary
+  // debounce, and that same debounce is the fallback if a scanner is slow.
+  Timer? _scanSettle;
+  int _scanLastMs = 0;
+  int _scanRun = 0;
+  String _scanLastCode = '';
+  static const int _scanFastMs = 45; // inter-key gap that still counts as scan
+  static const int _scanSettleMs = 70; // quiet time that ends a code
+  static const int _scanMinChars = 3;
+
+  /// True while a scan burst is being typed (arms the Tab terminator).
+  bool get webScanArmed => _scanRun >= _scanMinChars;
+
   /// Single bridge for the web-only grid (live_orders_web.dart, same library)
   /// to mutate this state: a sibling declaration cannot call the protected
   /// [State.setState] directly.
@@ -284,8 +308,164 @@ class _LiveOrdersState extends State<LiveOrders> {
       webNote.clear();
       webAmountMin.clear();
       webAmountMax.clear();
+      webScanStatus = null;
+      _scanSettle?.cancel();
+      _scanLastCode = '';
+      _scanRun = 0;
+      _scanLastMs = 0;
     });
     load(reset: true);
+  }
+
+  /// Web-only: the barcode scanner finished reading [code] in the global search
+  /// box, so the search runs immediately — no Enter and no «بحث» tap.
+  ///
+  /// Single mode replaces the list with the code's match, identical to a typed
+  /// search, so the exact same permissions/filters the page already applies
+  /// decide what is visible. Bulk mode («مسح متتالي») instead ADDS the code's
+  /// matches to the current results without duplicates and selects them, ready
+  /// for a bulk action. Neither path widens access: both go through the same
+  /// `searchOrders` the page always uses.
+  Future<void> webRunScan(String code) async {
+    final needle = normalizeScannedCode(code);
+    if (needle.length < 2) return;
+    if (!webScanBulk) {
+      if (search.text != needle) setState(() => search.text = needle);
+      setState(() => webScanStatus = null);
+      await load(reset: true);
+      if (!mounted) return;
+      setState(() {
+        webScanStatus = rows.isEmpty
+            ? 'لم يتم العثور على طلب مطابق للباركود «$needle». '
+                  'تأكد منه أو من صلاحيتك، ثم امسح التالي.'
+            : null;
+      });
+      return;
+    }
+    List<Map<String, dynamic>> found;
+    try {
+      final result = await gateway.searchOrders(
+        needle,
+        status: status,
+        shippingStatus: shippingStatus,
+        bucket: bucket,
+        companyId: widget.companyId,
+        filters: filters,
+        deletion: _deletion,
+        pageSize: 20,
+        cursor: null,
+      );
+      found = gateway.listResult(result);
+    } catch (e) {
+      if (mounted) {
+        setState(() => webScanStatus = 'تعذر البحث عن «$needle»: $e');
+      }
+      return;
+    }
+    if (!mounted) return;
+    final scanned = <Map<String, dynamic>>[
+      for (final o in found)
+        if (o['id'] != null) o,
+    ];
+    if (scanned.isEmpty) {
+      setState(() {
+        webScanStatus =
+            'لم يتم العثور على طلب مطابق للباركود «$needle». '
+            'امسح التالي.';
+      });
+      return;
+    }
+    setState(() {
+      final freshById = {for (final o in scanned) o['id'].toString(): o};
+      final added = <Map<String, dynamic>>[
+        for (final o in scanned)
+          if (!rows.any((r) => r['id'].toString() == o['id'].toString())) o,
+      ];
+      // Never duplicate: an already-present order keeps its position but takes
+      // the freshly fetched data; a newly scanned order is inserted at the top.
+      rows = [
+        ...added.reversed,
+        for (final o in rows) freshById[o['id'].toString()] ?? o,
+      ];
+      selectionMode = true;
+      for (final o in scanned) {
+        selected.add(o['id'].toString());
+      }
+      webScanStatus = added.isEmpty
+          ? 'الباركود «$needle» مُضاف مسبقاً بلا تكرار. امسح التالي.'
+          : 'أُضيف ${added.length} طلب بالمسح — جاهز للمسح التالي.';
+    });
+    if (webScroll.hasClients) webScroll.jumpTo(0);
+  }
+
+  /// Web-only: feeds one keystroke (the search field's `onChanged`) to the scan
+  /// detector, in addition to the ordinary manual debounce. It never triggers a
+  /// search on its own — only a completed code does.
+  void webScanKeystroke(String value) {
+    _onQueryChanged(value);
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final gap = _scanLastMs == 0 ? 1 << 30 : now - _scanLastMs;
+    _scanLastMs = now;
+    if (gap <= _scanFastMs) {
+      _scanRun++;
+    } else {
+      // A human-speed gap starts a fresh run and clears the last-code guard.
+      _scanRun = 1;
+      _scanLastCode = '';
+    }
+    _scanSettle?.cancel();
+    if (_scanRun >= _scanMinChars) {
+      _scanSettle = Timer(
+        const Duration(milliseconds: _scanSettleMs),
+        webScanComplete,
+      );
+    }
+  }
+
+  /// Web-only: a scan is complete (quiet settle, Enter or Tab). Runs the search
+  /// once for the whole code, then empties the box and keeps the focus so the
+  /// NEXT scan types into a clean field with no click at all.
+  void webScanComplete() {
+    _scanSettle?.cancel();
+    // A fast burst (>= _scanMinChars keys) is a scanner; a lone Enter after slow
+    // typing is a manual search and must keep the operator's text untouched.
+    final wasScan = webScanArmed;
+    final code = normalizeScannedCode(search.text);
+    if (code.length < 2) return;
+    if (code == _scanLastCode) return; // collapse the Enter/settle pair
+    _scanLastCode = code;
+    _scanRun = 0; // the run is over: stop treating a later Tab as a terminator
+    _debounce?.cancel(); // stop the manual debounce re-querying mid-scan
+    webRunScan(code); // snapshots the query synchronously, before any await
+    if (!wasScan) return;
+    // After a real scan, empty the box so the NEXT scan types into a clean field
+    // instead of appending to this code. The results are already loaded and stay.
+    // The focus itself is retained by the field's no-op onEditingComplete, so a
+    // run of consecutive scans needs zero extra presses.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      if (search.text.isNotEmpty) search.clear();
+    });
+  }
+
+  /// Web-only: toggles «مسح متتالي». When enabled the search box takes focus so
+  /// a scanner types straight into it.
+  void webToggleScanBulk(bool on) {
+    setState(() {
+      webScanBulk = on;
+      _scanLastCode = '';
+      _scanRun = 0;
+      _scanLastMs = 0;
+      webScanStatus = on
+          ? 'وضع المسح المتتالي مُفعّل — امسح الطلبات بالتتابع؛ '
+                'تُضاف نتائجها وتُحدَّد تلقائياً.'
+          : null;
+    });
+    if (on) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) searchFocus.requestFocus();
+      });
+    }
   }
 
   /// Refreshes the already-loaded rows IN PLACE, so returning from an order's
@@ -627,6 +807,7 @@ class _LiveOrdersState extends State<LiveOrders> {
   void dispose() {
     SyncService.instance.orders.removeListener(_onRemoteOrders);
     _debounce?.cancel();
+    _scanSettle?.cancel();
     search.dispose();
     searchFocus.dispose();
     _listController.dispose();

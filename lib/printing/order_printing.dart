@@ -255,18 +255,24 @@ class OrderInvoicePdf {
   }
 
   /// Builds one multi-order PDF, one independent voucher per order, in the given
-  /// order. Used by the bulk "طباعة الطلبات المحددة" action. Amounts are only
-  /// present when the server included them for this user, so a print can never
-  /// leak a hidden amount.
+  /// order. Used by the bulk "طباعة الطلبات المحددة" action and by the web Print
+  /// Manager. Amounts are only present when the server included them for this
+  /// user, so a print can never leak a hidden amount.
+  ///
+  /// [maxOrders] is an OPTIONAL caller-side guard; null (the default) prints every
+  /// order handed in, so selecting any number of orders can never silently drop
+  /// one. Callers that still want a per-file ceiling pass it explicitly.
   static Future<Uint8List> generateMany({
     required List<Map<String, dynamic>> orders,
     required PdfPageFormat format,
     OrderTemplate template = OrderTemplate.professional,
-    int maxOrders = 100,
+    int? maxOrders,
     String printedBy = '',
   }) async {
     if (orders.isEmpty) throw const FormatException('لا توجد طلبات للطباعة');
-    final limited = orders.take(maxOrders).toList();
+    final limited = maxOrders == null
+        ? List<Map<String, dynamic>>.of(orders)
+        : orders.take(maxOrders).toList();
     final font = pw.Font.ttf(
       await rootBundle.load('assets/fonts/Cairo-Regular.ttf'),
     );

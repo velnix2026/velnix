@@ -420,6 +420,13 @@ class _BarcodeResultsScreenState extends State<BarcodeResultsScreen> {
   Future<void> _print() async {
     final ids = selected.toList();
     if (ids.isEmpty || busy) return;
+    // The WEB funnels every print through the standalone Print Manager, so this
+    // screen gets the same A5-landscape default and prints ALL selected orders in
+    // one durable job (no in-app batch cap). Android keeps the in-app preview.
+    if (kIsWeb) {
+      await openPrintManager(context, orderIds: ids, source: 'barcode');
+      return;
+    }
     setState(() => busy = true);
     try {
       final orders = <Map<String, dynamic>>[];

@@ -45,76 +45,112 @@ class _WebOrdersView extends StatelessWidget {
     color: VColors.ink,
   );
 
-  /// Fixed pixel widths, listed in the reference's right-to-left order. A Row in
-  /// the app's RTL directionality lays the first entry at the far right.
+  /// Fixed pixel widths, listed in the client reference's EXACT right-to-left
+  /// order. A Row in the app's RTL directionality lays the first entry at the far
+  /// right, so the visual order matches the reference literally:
+  ///   (تحديد) · # · رقم الطلب · المنتج · الملاحظات · الحالة · المصدر · الاسم ·
+  ///   رقم الهاتف · المنشئ · المحافظة · المنطقة · السعر · شركة التوصيل
+  /// Columns are sized to their real header/content, never a uniform width:
+  /// short columns (#, الحالة, المحافظة, المنشئ, السعر) stay narrow while «المنتج»
+  /// gets the flexible remainder so a full product name is never clipped.
   static const _columns = <_WebCol>[
-    _WebCol(key: 'select', label: '', width: 40, sortable: false),
-    _WebCol(key: 'serial', label: '#', width: 42, sortable: false, ltr: true),
-    // One merged reference column: the sequential number and the printed
-    // barcode are the SAME value for every order created since the sequence
-    // counter, so the old second «الباركود (المطبوع)» column was pure
-    // duplication. The header says «رقم الطلب (الباركود)» to make that explicit,
-    // and the column is wide enough that neither the header nor the full
-    // `VNX-000031` ever clips. Legacy orders whose barcode differs from the
-    // serial still show that barcode as a small second line (see `_bodyCell`).
-    _WebCol(
-      key: 'orderNumber',
-      label: 'رقم الطلب (الباركود)',
-      width: 172,
-      ltr: true,
-    ),
-    _WebCol(key: 'source', label: 'المصدر', width: 74),
-    _WebCol(key: 'customer', label: 'العميل / الاسم', width: 140),
-    _WebCol(key: 'phone', label: 'رقم الهاتف', width: 104, ltr: true),
-    _WebCol(key: 'product', label: 'المنتج', width: 150),
-    _WebCol(key: 'creator', label: 'المنشئ', width: 76),
-    _WebCol(key: 'city', label: 'المحافظة', width: 84),
-    _WebCol(key: 'area', label: 'المنطقة', width: 84),
-    _WebCol(key: 'amount', label: 'السعر', width: 76, ltr: true),
-    _WebCol(key: 'company', label: 'شركة التوصيل', width: 108),
+    _WebCol(key: 'select', label: '', width: 34, sortable: false),
+    _WebCol(key: 'serial', label: '#', width: 30, sortable: false, ltr: true),
+    _WebCol(key: 'orderNumber', label: 'رقم الطلب', width: 106, ltr: true),
+    // Flexible: this is the ONLY column that grows to fill the leftover width and
+    // its text wraps to extra lines (so the row height grows) instead of clipping.
+    _WebCol(key: 'product', label: 'المنتج', width: 180),
+    _WebCol(key: 'note', label: 'الملاحظات', width: 116),
     _WebCol(key: 'status', label: 'الحالة', width: 84),
-    _WebCol(key: 'note', label: 'ملاحظات', width: 122),
-    _WebCol(key: 'createdAt', label: 'تاريخ الطلب', width: 122, ltr: true),
+    _WebCol(key: 'source', label: 'المصدر', width: 68),
+    _WebCol(key: 'customer', label: 'الاسم', width: 96),
+    _WebCol(key: 'phone', label: 'رقم الهاتف', width: 100, ltr: true),
+    _WebCol(key: 'creator', label: 'المنشئ', width: 68),
+    _WebCol(key: 'city', label: 'المحافظة', width: 74),
+    _WebCol(key: 'area', label: 'المنطقة', width: 74),
+    _WebCol(key: 'amount', label: 'السعر', width: 106, ltr: true),
+    _WebCol(key: 'company', label: 'شركة التوصيل', width: 102),
   ];
 
+  /// The flexible column that absorbs all leftover width, keyed by [key].
+  static const String _flexColumn = 'product';
+
+  /// The columns whose text is allowed to wrap onto extra lines (and therefore
+  /// grow the row height). Everything else is a fixed-format value shown on one
+  /// line (order number, phone, amount, status, serial) sized to never clip.
+  static const Set<String> _wrapColumns = {
+    'product',
+    'note',
+    'source',
+    'customer',
+    'area',
+    'amount',
+    'company',
+  };
+
   /// The visible columns: the standard grid plus, in the carrier-deletion
-  /// monitoring view, the audit columns the control list must show (last known
-  /// carrier state, detection date, tracking number and shipment reference).
+  /// monitoring view, the audit columns the control list must show. The audit
+  /// columns are APPENDED at the far left so the reference's 14-column order is
+  /// never disturbed.
   List<_WebCol> get _activeColumns => state._deletion == null
       ? _columns
       : [
-          for (final c in _columns)
-            if (c.key == 'status') ...[
-              c,
-              const _WebCol(
-                key: 'carrierState',
-                label: 'آخر حالة معروفة',
-                width: 118,
-              ),
-              const _WebCol(
-                key: 'deletionDetected',
-                label: 'تاريخ اكتشاف الحذف',
-                width: 128,
-                ltr: true,
-              ),
-              const _WebCol(
-                key: 'tracking',
-                label: 'رقم التتبع',
-                width: 104,
-                ltr: true,
-              ),
-              const _WebCol(
-                key: 'shipmentRef',
-                label: 'مرجع الشحنة',
-                width: 104,
-                ltr: true,
-              ),
-            ] else
-              c,
+          ..._columns,
+          const _WebCol(
+            key: 'carrierState',
+            label: 'آخر حالة معروفة',
+            width: 118,
+          ),
+          const _WebCol(
+            key: 'deletionDetected',
+            label: 'تاريخ اكتشاف الحذف',
+            width: 128,
+            ltr: true,
+          ),
+          const _WebCol(
+            key: 'tracking',
+            label: 'رقم التتبع',
+            width: 104,
+            ltr: true,
+          ),
+          const _WebCol(
+            key: 'shipmentRef',
+            label: 'مرجع الشحنة',
+            width: 104,
+            ltr: true,
+          ),
         ];
 
-  double get _activeWidth =>
+  /// Widths where the flexible column sits at its minimum — the table's minimum
+  /// width (below it, the grid scrolls horizontally rather than clipping).
+  double get _minTotalWidth =>
       _activeColumns.fold<double>(0, (acc, c) => acc + c.width);
+
+  /// The concrete columns for a viewport [available] px wide: every column keeps
+  /// its content width except the flexible «المنتج», which takes the whole
+  /// leftover space (min its own width) so there is never trailing empty space
+  /// and a full product name sits on one line on wide screens.
+  List<_WebCol> _columnsFor(double available) {
+    final others = _activeColumns
+        .where((c) => c.key != _flexColumn)
+        .fold<double>(0, (acc, c) => acc + c.width);
+    final flex = (available - others).clamp(_minFlexWidth, double.infinity);
+    return [
+      for (final c in _activeColumns)
+        if (c.key == _flexColumn)
+          _WebCol(
+            key: c.key,
+            label: c.label,
+            width: flex,
+            ltr: c.ltr,
+            sortable: c.sortable,
+          )
+        else
+          c,
+    ];
+  }
+
+  static const double _minFlexWidth = 180;
 
   // ---------------------------------------------------------------- helpers
 
@@ -414,40 +450,132 @@ class _WebOrdersView extends StatelessWidget {
     icon: const Icon(Icons.refresh, size: 20),
   );
 
-  /// The global search on its own row, directly above the filter strip, with
-  /// «مسح الفلاتر» beside it. It is the only element on this line, so the
-  /// search can use the full width the reference gives it.
+  /// The global search on its own row, directly above the filter strip, with the
+  /// «مسح متتالي» scan toggle and «مسح الفلاتر» beside it. The search box is
+  /// scan-aware (see [_searchBox]); the toggle switches between a single scan
+  /// (replace results) and a scan run (add + select matches for a bulk action),
+  /// and the transient scan feedback line sits directly under the box.
   Widget _searchRow(BuildContext context) => Container(
     color: Colors.white,
     padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
-    child: LayoutBuilder(
-      builder: (context, box) {
-        final search = _searchBox(context);
-        final clear = _filterActionButton(
-          icon: Icons.filter_alt_off_outlined,
-          label: 'مسح الفلاتر',
-          onPressed: state.busy ? null : state.webClearFilters,
-        );
-        if (box.maxWidth >= 620) {
-          return Row(
-            children: [
-              Expanded(child: search),
-              const SizedBox(width: 8),
-              clear,
-            ],
-          );
-        }
-        return Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            search,
-            const SizedBox(height: 8),
-            Align(alignment: AlignmentDirectional.centerStart, child: clear),
-          ],
-        );
-      },
+    child: Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        LayoutBuilder(
+          builder: (context, box) {
+            final search = _searchBox(context);
+            final scan = _scanModeToggle();
+            final clear = _filterActionButton(
+              icon: Icons.filter_alt_off_outlined,
+              label: 'مسح الفلاتر',
+              onPressed: state.busy ? null : state.webClearFilters,
+            );
+            if (box.maxWidth >= 720) {
+              return Row(
+                children: [
+                  Expanded(child: search),
+                  const SizedBox(width: 8),
+                  scan,
+                  const SizedBox(width: 8),
+                  clear,
+                ],
+              );
+            }
+            return Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                search,
+                const SizedBox(height: 8),
+                Align(
+                  alignment: AlignmentDirectional.centerStart,
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [scan, const SizedBox(width: 8), clear],
+                  ),
+                ),
+              ],
+            );
+          },
+        ),
+        if (state.webScanStatus != null) _scanStatusBanner(),
+      ],
     ),
   );
+
+  /// «مسح متتالي» toggle: when ON, scanned barcodes accumulate in the list
+  /// (de-duplicated) and are selected, so a scanned run is ready for a bulk
+  /// action. Off keeps the ordinary single-result search.
+  Widget _scanModeToggle() {
+    final on = state.webScanBulk;
+    final style = OutlinedButton.styleFrom(
+      minimumSize: const Size(0, _fieldH),
+      padding: const EdgeInsets.symmetric(horizontal: 12),
+      visualDensity: VisualDensity.compact,
+      textStyle: const TextStyle(
+        fontFamily: 'Cairo',
+        fontSize: 13,
+        fontWeight: FontWeight.w700,
+      ),
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+    );
+    final label = Text(on ? 'مسح متتالي: مُفعّل' : 'مسح متتالي');
+    if (on) {
+      return FilledButton.tonalIcon(
+        onPressed: state.bulkBusy ? null : () => state.webToggleScanBulk(false),
+        icon: const Icon(Icons.playlist_add_check, size: 17),
+        label: label,
+        style: style,
+      );
+    }
+    return OutlinedButton.icon(
+      onPressed: state.bulkBusy ? null : () => state.webToggleScanBulk(true),
+      icon: const Icon(Icons.playlist_add, size: 17),
+      label: label,
+      style: style,
+    );
+  }
+
+  /// The transient scan feedback line: an added count, a not-found warning or
+  /// the bulk-mode hint. Informational only — never blocks the next scan.
+  Widget _scanStatusBanner() {
+    final message = state.webScanStatus!;
+    final notFound = message.contains('لم يتم العثور');
+    final color = notFound ? const Color(0xFF8A1F2B) : VColors.brand;
+    return Container(
+      margin: const EdgeInsets.only(top: 6),
+      padding: const EdgeInsetsDirectional.fromSTEB(10, 4, 4, 4),
+      decoration: BoxDecoration(
+        color: notFound ? const Color(0xFFFDECEE) : VColors.softBlue,
+        borderRadius: BorderRadius.circular(8),
+        border: Border.all(color: color.withValues(alpha: .35)),
+      ),
+      child: Row(
+        children: [
+          Icon(
+            notFound ? Icons.error_outline : Icons.qr_code_scanner,
+            size: 16,
+            color: color,
+          ),
+          const SizedBox(width: 6),
+          Expanded(
+            child: Text(
+              message,
+              style: const TextStyle(fontSize: 12.5, color: VColors.ink),
+            ),
+          ),
+          IconButton(
+            tooltip: 'إخفاء',
+            onPressed: () =>
+                state.webSetState(() => state.webScanStatus = null),
+            icon: const Icon(Icons.close, size: 14),
+            visualDensity: VisualDensity.compact,
+            padding: EdgeInsets.zero,
+            constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
+          ),
+        ],
+      ),
+    );
+  }
 
   /// A compact counter pill for the header bar: the store-wide total (dashboard
   /// sections only) and the number of orders matching the current filters. The
@@ -649,39 +777,66 @@ class _WebOrdersView extends StatelessWidget {
     ),
   );
 
-  Widget _searchBox(BuildContext context) => SizedBox(
-    height: _fieldH,
-    child: TextField(
-      controller: state.search,
-      textInputAction: TextInputAction.search,
-      onChanged: state._onQueryChanged,
-      onSubmitted: (_) {
-        state.load(reset: true);
-      },
-      decoration: InputDecoration(
-        isDense: true,
-        prefixIcon: const Icon(Icons.search, size: 18),
-        prefixIconConstraints: const BoxConstraints(
-          minWidth: 36,
-          minHeight: 36,
+  /// The web global search. On top of the ordinary debounced search it is
+  /// SCAN-AWARE: a hardware barcode scanner types the code as a rapid keystroke
+  /// burst, and the field detects the code's end — a quiet settle, Enter, or Tab
+  /// — then searches immediately, so the operator never presses Enter or clicks
+  /// the field again between scans. Manual typing is untouched: it keeps the
+  /// normal debounce and only searches once writing pauses.
+  Widget _searchBox(BuildContext context) => Focus(
+    canRequestFocus: false,
+    skipTraversal: true,
+    onKeyEvent: (node, event) {
+      // Tab is a common scanner terminator; handle it only during a real scan
+      // burst so ordinary keyboard Tab navigation keeps working.
+      if (event is KeyDownEvent &&
+          event.logicalKey == LogicalKeyboardKey.tab &&
+          state.webScanArmed) {
+        state.webScanComplete();
+        return KeyEventResult.handled;
+      }
+      return KeyEventResult.ignored;
+    },
+    child: SizedBox(
+      height: _fieldH,
+      child: TextField(
+        controller: state.search,
+        focusNode: state.searchFocus,
+        textInputAction: TextInputAction.search,
+        onChanged: state.webScanKeystroke,
+        // An EMPTY onEditingComplete suppresses EditableText's default unfocus on
+        // submit, so Enter — a very common HID-scanner terminator — keeps the DOM
+        // focus on the box and the next scan lands with no click at all.
+        onEditingComplete: () {},
+        onSubmitted: (_) => state.webScanComplete(),
+        decoration: InputDecoration(
+          isDense: true,
+          prefixIcon: const Icon(Icons.search, size: 18),
+          prefixIconConstraints: const BoxConstraints(
+            minWidth: 36,
+            minHeight: 36,
+          ),
+          hintText:
+              'بحث شامل أو امسح باركود (رقم الطلب، الباركود، الاسم، الهاتف، المنتج، المنطقة، العنوان، المصدر، المنشئ، مرجع الشحنة، الملاحظات...)',
+          hintStyle: _labelStyle,
+          suffixIcon: state.search.text.trim().isEmpty
+              ? null
+              : IconButton(
+                  tooltip: 'مسح البحث',
+                  onPressed: () {
+                    state.webSetState(() {
+                      state.search.clear();
+                      state.webScanStatus = null;
+                    });
+                    state.load(reset: true);
+                  },
+                  icon: const Icon(Icons.close, size: 18),
+                ),
+          contentPadding: const EdgeInsets.symmetric(horizontal: 12),
+          border: OutlineInputBorder(borderRadius: BorderRadius.circular(8)),
         ),
-        hintText:
-            'بحث شامل (رقم الطلب، الباركود، الاسم، الهاتف، المنتج، المنطقة، العنوان، المصدر، المنشئ، مرجع الشحنة، الملاحظات...)',
-        hintStyle: _labelStyle,
-        suffixIcon: state.search.text.trim().isEmpty
-            ? null
-            : IconButton(
-                tooltip: 'مسح البحث',
-                onPressed: () {
-                  state.search.clear();
-                  state.load(reset: true);
-                },
-                icon: const Icon(Icons.close, size: 18),
-              ),
-        contentPadding: const EdgeInsets.symmetric(horizontal: 12),
-        border: OutlineInputBorder(borderRadius: BorderRadius.circular(8)),
+        style: _fieldStyle,
       ),
-      style: _fieldStyle,
     ),
   );
 
@@ -1378,9 +1533,13 @@ class _WebOrdersView extends StatelessWidget {
         clipBehavior: Clip.antiAlias,
         child: LayoutBuilder(
           builder: (context, box) {
-            final width = _activeWidth < box.maxWidth
+            // The flexible «المنتج» takes all leftover width on wide screens;
+            // below the minimum the grid scrolls horizontally so no column is
+            // ever squeezed or clipped.
+            final width = _minTotalWidth < box.maxWidth
                 ? box.maxWidth
-                : _activeWidth;
+                : _minTotalWidth;
+            final cols = _columnsFor(width);
             return SingleChildScrollView(
               scrollDirection: Axis.horizontal,
               child: SizedBox(
@@ -1388,8 +1547,8 @@ class _WebOrdersView extends StatelessWidget {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
-                    _headerRow(context),
-                    Expanded(child: _body(context)),
+                    _headerRow(context, cols),
+                    Expanded(child: _body(context, cols)),
                   ],
                 ),
               ),
@@ -1400,7 +1559,7 @@ class _WebOrdersView extends StatelessWidget {
     );
   }
 
-  Widget _headerRow(BuildContext context) {
+  Widget _headerRow(BuildContext context, List<_WebCol> cols) {
     final allSelected =
         state.rows.isNotEmpty && state.selected.length == state.rows.length;
     return Container(
@@ -1414,9 +1573,7 @@ class _WebOrdersView extends StatelessWidget {
         border: Border(bottom: BorderSide(color: _cellLine)),
       ),
       child: Row(
-        children: [
-          for (final c in _activeColumns) _headerCell(context, c, allSelected),
-        ],
+        children: [for (final c in cols) _headerCell(context, c, allSelected)],
       ),
     );
   }
@@ -1484,7 +1641,7 @@ class _WebOrdersView extends StatelessWidget {
     );
   }
 
-  Widget _body(BuildContext context) {
+  Widget _body(BuildContext context, List<_WebCol> cols) {
     if (state.error != null) {
       return VFeedbackPanel(
         title: 'تعذر تحميل الطلبات',
@@ -1524,7 +1681,7 @@ class _WebOrdersView extends StatelessWidget {
             ),
           );
         }
-        return _row(context, sorted[index], index + 1);
+        return _row(context, sorted[index], index + 1, cols);
       },
     );
   }
@@ -1550,7 +1707,12 @@ class _WebOrdersView extends StatelessWidget {
     ),
   );
 
-  Widget _row(BuildContext context, Map<String, dynamic> o, int serial) {
+  Widget _row(
+    BuildContext context,
+    Map<String, dynamic> o,
+    int serial,
+    List<_WebCol> cols,
+  ) {
     final id = o['id'].toString();
     final selected = state.selected.contains(id);
     final hovered = state.webHover == serial;
@@ -1570,7 +1732,6 @@ class _WebOrdersView extends StatelessWidget {
       child: InkWell(
         onTap: () => _openDetail(context, id),
         child: Container(
-          height: _rowHeight,
           decoration: BoxDecoration(
             color: selected
                 ? VColors.softBlue
@@ -1590,11 +1751,18 @@ class _WebOrdersView extends StatelessWidget {
                   : BorderSide.none,
             ),
           ),
-          child: Row(
-            children: [
-              for (final c in _activeColumns)
-                _bodyCell(context, c, o, serial, id),
-            ],
+          // The row grows to fit the wrapped product/notes text; every cell then
+          // stretches to that height so the vertical grid rules stay unbroken.
+          child: IntrinsicHeight(
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(minHeight: _rowHeight),
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  for (final c in cols) _bodyCell(context, c, o, serial, id),
+                ],
+              ),
+            ),
           ),
         ),
       ),
@@ -1686,23 +1854,28 @@ class _WebOrdersView extends StatelessWidget {
       return _cellFrame(c.width, child: Center(child: _statusPill(status)));
     }
     final text = _text(o, c.key);
+    final wrap = _wrapColumns.contains(c.key);
     return _cellFrame(
       c.width,
       child: Tooltip(
         message: text,
         waitDuration: const Duration(milliseconds: 500),
         child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 8),
+          padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 5),
           child: Align(
             alignment: c.ltr
                 ? Alignment.centerLeft
                 : AlignmentDirectional.centerStart,
             child: Text(
               text,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
+              // Wrapping columns show the FULL value and grow the row; the rest
+              // are fixed-format values sized to fit on one line. Nothing is
+              // ever truncated to an ellipsis on the wrapping columns.
+              maxLines: wrap ? null : 1,
+              softWrap: wrap,
+              overflow: wrap ? TextOverflow.visible : TextOverflow.ellipsis,
               textDirection: c.ltr ? TextDirection.ltr : null,
-              style: const TextStyle(fontSize: 13),
+              style: const TextStyle(fontSize: 12.5, height: 1.25),
             ),
           ),
         ),
@@ -1745,6 +1918,13 @@ class _WebOrdersView extends StatelessWidget {
     ),
   );
 }
+
+/// The exact right-to-left column order of the web orders grid, exposed for
+/// regression tests and documentation. It mirrors `_WebOrdersView._columns`, so
+/// a change to the grid's order that is not matched here fails CI.
+@visibleForTesting
+List<String> webOrderGridColumnKeys() =>
+    _WebOrdersView._columns.map((c) => c.key).toList();
 
 /// One entry of the two-row filter bar: the widget plus the relative share of
 /// its row it should occupy. Because every entry is laid out as an [Expanded]

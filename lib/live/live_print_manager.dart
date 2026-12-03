@@ -84,8 +84,7 @@ class _PrintBatch {
   int get confirmedCount => (raw['confirmedCount'] as num?)?.toInt() ?? 0;
   int get startIndex => (raw['startIndex'] as num?)?.toInt() ?? confirmedCount;
   String get status => raw['status']?.toString() ?? 'active';
-  int get chunkSize => (raw['chunkSize'] as num?)?.toInt() ?? 10;
-  String get paper => raw['paper']?.toString() ?? 'a4';
+  String get paper => raw['paper']?.toString() ?? 'a5';
   String get template => raw['template']?.toString() ?? 'professional';
   bool get landscape => raw['landscape'] == true;
   String get source => raw['source']?.toString() ?? 'bulk';
@@ -112,8 +111,6 @@ class PrintManagerScreen extends StatefulWidget {
 }
 
 class _PrintManagerScreenState extends State<PrintManagerScreen> {
-  static const _chunkSizes = [5, 10, 20, 25, 50, 100];
-
   VelnixGateway get gateway => VelnixGateway.instance;
 
   _PrintBatch? batch;
@@ -130,10 +127,9 @@ class _PrintManagerScreenState extends State<PrintManagerScreen> {
   /// changes when the operator switches to another incomplete batch in-place.
   late String _batchId;
 
-  OrderPaper paper = OrderPaper.a4;
+  OrderPaper paper = OrderPaper.a5;
   OrderTemplate template = OrderTemplate.professional;
-  bool landscape = false;
-  int chunkSize = 10;
+  bool landscape = true;
   int startIndex = 0;
 
   /// The range that was just sent to the print dialog but NOT yet confirmed.
@@ -207,14 +203,13 @@ class _PrintManagerScreenState extends State<PrintManagerScreen> {
         _incomplete = incomplete;
         paper = OrderPaper.values.firstWhere(
           (p) => p.name == b.paper,
-          orElse: () => OrderPaper.a4,
+          orElse: () => OrderPaper.a5,
         );
         template = OrderTemplate.values.firstWhere(
           (t) => t.name == b.template,
           orElse: () => OrderTemplate.professional,
         );
         landscape = b.landscape;
-        chunkSize = _chunkSizes.contains(b.chunkSize) ? b.chunkSize : 10;
         startIndex = b.startIndex.clamp(0, b.total);
         final issuedFrom = b.issuedFrom;
         final issuedTo = b.issuedTo;
@@ -255,6 +250,12 @@ class _PrintManagerScreenState extends State<PrintManagerScreen> {
   int get _confirmed => batch?.confirmedCount ?? 0;
   int get _total => batch?.total ?? 0;
 
+  /// The first order «طباعة الكل» should send: the operator's explicit start
+  /// point when it is later than what is already confirmed, otherwise the
+  /// confirmed point. It can never re-send an already-printed page, so resuming
+  /// after a stop never duplicates a voucher.
+  int get _resumeFrom => startIndex > _confirmed ? startIndex : _confirmed;
+
   /// The order maps for indices [from, from+count), skipping ones this user may
   /// not see (they stay unprintable and are never silently substituted).
   List<Map<String, dynamic>> _rangeOrders(int from, int count) {
@@ -269,12 +270,16 @@ class _PrintManagerScreenState extends State<PrintManagerScreen> {
     return out;
   }
 
+  /// Sends the WHOLE remaining range [from, total) to ONE print job. The operator
+  /// never picks a batch size and never loses an order: a single PDF with one
+  /// page per order keeps every voucher independent and in the original order.
+  /// The server record and the 60-id fetch paging are the internal safe batching.
   Future<void> _issueRange(int from, {bool recordIssue = true}) async {
     final b = batch;
     if (b == null || busy) return;
-    final to = (from + chunkSize).clamp(0, b.total);
-    if (from >= to) return;
-    final orders = _rangeOrders(from, to - from);
+    final start = from.clamp(0, b.total);
+    if (start >= b.total) return;
+    final orders = _rangeOrders(start, b.total - start);
     if (orders.isEmpty) {
       if (mounted) {
         showError(context, 'لا توجد طلبات قابلة للطباعة في هذا النطاق.');
@@ -283,7 +288,7 @@ class _PrintManagerScreenState extends State<PrintManagerScreen> {
     }
     await _run(() async {
       await Printing.layoutPdf(
-        name: 'Velnix-print-${b.id}-${from + 1}-$to.pdf',
+        name: 'Velnix-print-${b.id}-${start + 1}-${b.total}.pdf',
         onLayout: (_) => OrderInvoicePdf.generateMany(
           orders: orders,
           format: format,
@@ -298,20 +303,20 @@ class _PrintManagerScreenState extends State<PrintManagerScreen> {
         await gateway.updatePrintBatch(
           b.id,
           op: 'record_issue',
-          fromIndex: from,
-          toIndex: to - 1,
+          fromIndex: start,
+          toIndex: b.total - 1,
         );
       }
     });
     if (!mounted) return;
     setState(() {
-      pendingFrom = from;
-      pendingTo = to - 1;
-      lastPageCtrl.text = '$to';
+      pendingFrom = start;
+      pendingTo = b.total - 1;
+      lastPageCtrl.text = '${b.total}';
     });
     showSuccess(
       context,
-      'أُرسلت الورقات ${from + 1}–$to إلى نافذة الطباعة. بعد خروج الورق، '
+      'أُرسلت الورقات ${start + 1}–${b.total} إلى نافذة الطباعة. بعد خروج الورق، '
       'اكتب آخر ورقة خرجت فعلاً ثم اضغط «تأكيد الطباعة».',
     );
   }
@@ -497,14 +502,13 @@ class _PrintManagerScreenState extends State<PrintManagerScreen> {
         ..addEntries(fetched.map((o) => MapEntry(o['id'].toString(), o)));
       paper = OrderPaper.values.firstWhere(
         (p) => p.name == b.paper,
-        orElse: () => OrderPaper.a4,
+        orElse: () => OrderPaper.a5,
       );
       template = OrderTemplate.values.firstWhere(
         (t) => t.name == b.template,
         orElse: () => OrderTemplate.professional,
       );
       landscape = b.landscape;
-      chunkSize = _chunkSizes.contains(b.chunkSize) ? b.chunkSize : 10;
       startIndex = b.startIndex.clamp(0, b.total);
       loading = false;
     });
@@ -702,13 +706,6 @@ class _PrintManagerScreenState extends State<PrintManagerScreen> {
               labelOf: (v) => v ? 'أفقي' : 'عمودي',
               onChanged: (v) => setState(() => landscape = v),
             ),
-            _dd<int>(
-              label: 'حجم الدفعة الصغيرة',
-              value: chunkSize,
-              items: _chunkSizes,
-              labelOf: (v) => '$v ورقة',
-              onChanged: (v) => setState(() => chunkSize = v),
-            ),
           ],
         ),
         const SizedBox(height: 10),
@@ -718,20 +715,26 @@ class _PrintManagerScreenState extends State<PrintManagerScreen> {
           crossAxisAlignment: WrapCrossAlignment.center,
           children: [
             FilledButton.icon(
-              onPressed: busy || b.finished
+              onPressed: busy || b.finished || _resumeFrom >= _total
                   ? null
-                  : () => _issueRange(startIndex),
+                  : () => _issueRange(_resumeFrom),
               icon: const Icon(Icons.print, size: 18),
               label: Text(
-                'طباعة (${startIndex + 1}–${(startIndex + chunkSize).clamp(0, _total)})',
+                _resumeFrom >= _total
+                    ? 'تمت طباعة كل الطلبات'
+                    : 'طباعة الكل (${_resumeFrom + 1}–$_total)',
               ),
             ),
             FilledButton.tonalIcon(
-              onPressed: busy || b.finished
+              onPressed: busy || b.finished || _confirmed >= _total
                   ? null
                   : () => _issueRange(_confirmed),
               icon: const Icon(Icons.play_arrow, size: 18),
-              label: const Text('استكمال'),
+              label: Text(
+                _confirmed >= _total
+                    ? 'لا شيء متبقٍ للاستكمال'
+                    : 'استكمال (${_confirmed + 1}–$_total)',
+              ),
             ),
             OutlinedButton.icon(
               onPressed: busy || _checked.isEmpty ? null : _reprintChecked,
@@ -763,6 +766,12 @@ class _PrintManagerScreenState extends State<PrintManagerScreen> {
                 child: CircularProgressIndicator(strokeWidth: 2),
               ),
           ],
+        ),
+        const SizedBox(height: 8),
+        const Text(
+          'يُطبع الطلب الواحد في صفحة مستقلة (نسخة واحدة لكل طلب). عدد النسخ '
+          'وإعدادات الطابعة النهائية يتحكم بها مربّع الطباعة في المتصفح.',
+          style: TextStyle(fontSize: 12, color: VColors.muted),
         ),
       ],
     ),
@@ -986,10 +995,14 @@ Future<void> openPrintManager(
   BuildContext context, {
   required List<String> orderIds,
   required String source,
-  int chunkSize = 10,
-  OrderPaper paper = OrderPaper.a4,
+  // Internal batch size stored with the durable record (server-capped at 100).
+  // It no longer gates the operator: «طباعة» sends the whole remaining range.
+  int chunkSize = 100,
+  // Web default: A5 landscape vouchers, one page per order. The operator can
+  // still switch paper/template/orientation in the manager at any time.
+  OrderPaper paper = OrderPaper.a5,
   OrderTemplate template = OrderTemplate.professional,
-  bool landscape = false,
+  bool landscape = true,
   String? dedupeKey,
 }) async {
   if (orderIds.isEmpty) return;
