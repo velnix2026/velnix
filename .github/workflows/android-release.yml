@@ -1,0 +1,199 @@
+name: Android Release
+
+# Builds and publishes the signed production APK + AAB for Velnix.
+#
+# Signing material and the live Firebase Android config are NEVER stored in the
+# repository. They are injected from repository secrets at build time only:
+#   ANDROID_KEYSTORE_BASE64      base64 of android/velnix-release.jks
+#   ANDROID_KEYSTORE_PASSWORD    storePassword
+#   ANDROID_KEY_ALIAS            keyAlias (velnix)
+#   ANDROID_KEY_PASSWORD         keyPassword
+#   GOOGLE_SERVICES_JSON         android/app/google-services.json content
+#   FIREBASE_ANDROID_PUBLIC_JSON config/firebase.android.production.public.json content
+on:
+  workflow_dispatch:
+    inputs:
+      release_name:
+        description: 'Release title (defaults to "Velnix <version>")'
+        required: false
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+concurrency:
+  group: android-release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build-and-release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2
+        with:
+          flutter-version: '3.47.7'
+          cache: true
+
+      # Cache ~/.gradle so a transient CDN window never breaks the release build.
+      - uses: gradle/actions/setup-gradle@c8a326d85724fce2ae59a38810306f4a058f26a4
+        with:
+          cache-read-only: false
+
+      # --- Materialise the git-ignored signing + Firebase config from secrets ---
+      - name: Restore release signing keystore
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+        run: |
+          set -euo pipefail
+          if [ -z "${ANDROID_KEYSTORE_BASE64:-}" ]; then
+            echo "::error::ANDROID_KEYSTORE_BASE64 secret is missing"
+            exit 1
+          fi
+          printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 -d > android/velnix-release.jks
+          chmod 600 android/velnix-release.jks
+
+      - name: Write android/key.properties
+        env:
+          KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          : "${KEYSTORE_PASSWORD:?ANDROID_KEYSTORE_PASSWORD secret is missing}"
+          : "${KEY_ALIAS:?ANDROID_KEY_ALIAS secret is missing}"
+          : "${KEY_PASSWORD:?ANDROID_KEY_PASSWORD secret is missing}"
+          umask 077
+          {
+            printf 'storePassword=%s\n' "$KEYSTORE_PASSWORD"
+            printf 'keyPassword=%s\n' "$KEY_PASSWORD"
+            printf 'keyAlias=%s\n' "$KEY_ALIAS"
+            printf 'storeFile=velnix-release.jks\n'
+          } > android/key.properties
+
+      - name: Write android/app/google-services.json
+        env:
+          GOOGLE_SERVICES_JSON: ${{ secrets.GOOGLE_SERVICES_JSON }}
+        run: |
+          set -euo pipefail
+          if [ -z "${GOOGLE_SERVICES_JSON:-}" ]; then
+            echo "::error::GOOGLE_SERVICES_JSON secret is missing"
+            exit 1
+          fi
+          printf '%s' "$GOOGLE_SERVICES_JSON" > android/app/google-services.json
+
+      - name: Write Android Firebase dart-define config
+        env:
+          FIREBASE_ANDROID_PUBLIC_JSON: ${{ secrets.FIREBASE_ANDROID_PUBLIC_JSON }}
+        run: |
+          set -euo pipefail
+          if [ -z "${FIREBASE_ANDROID_PUBLIC_JSON:-}" ]; then
+            echo "::error::FIREBASE_ANDROID_PUBLIC_JSON secret is missing"
+            exit 1
+          fi
+          printf '%s' "$FIREBASE_ANDROID_PUBLIC_JSON" > config/firebase.android.production.public.json
+
+      - run: flutter pub get --enforce-lockfile
+
+      - name: Read app version
+        id: ver
+        run: |
+          set -euo pipefail
+          V="$(grep -E '^version:' pubspec.yaml | head -1 | awk '{print $2}')"
+          echo "version=$V" >> "$GITHUB_OUTPUT"
+          echo "tag=v$V" >> "$GITHUB_OUTPUT"
+          echo "Building Velnix version $V"
+
+      - name: Build release APK (retry transient Gradle failures)
+        uses: nick-fields/retry@ce71cc2ab81d554ebbe88c79ab5975992d79ba08
+        with:
+          timeout_minutes: 40
+          max_attempts: 6
+          retry_wait_seconds: 60
+          retry_on: error
+          command: flutter build apk --release --dart-define-from-file=config/firebase.android.production.public.json
+
+      - name: Build release AAB (retry transient Gradle failures)
+        uses: nick-fields/retry@ce71cc2ab81d554ebbe88c79ab5975992d79ba08
+        with:
+          timeout_minutes: 40
+          max_attempts: 6
+          retry_wait_seconds: 60
+          retry_on: error
+          command: flutter build appbundle --release --dart-define-from-file=config/firebase.android.production.public.json
+
+      # Fail loudly if the artifacts are unsigned or signed by any key other than
+      # the original Velnix release certificate.
+      - name: Verify signing certificate is the original key
+        run: |
+          set -euo pipefail
+          APK=build/app/outputs/flutter-apk/app-release.apk
+          AAB=build/app/outputs/bundle/release/app-release.aab
+          ls -l "$APK" "$AAB"
+          SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
+          BT="$(find "$SDK/build-tools" -maxdepth 1 -mindepth 1 -type d 2>/dev/null | sort -V | tail -1)"
+          if [ -z "$BT" ] || [ ! -x "$BT/apksigner" ]; then
+            echo "::error::apksigner not found under $SDK/build-tools"
+            exit 1
+          fi
+          OUT="$("$BT/apksigner" verify --print-certs "$APK")"
+          echo "$OUT"
+          SIG="$(printf '%s\n' "$OUT" | grep -i 'SHA-256 digest' | head -1 | awk '{print $NF}' | tr -d ':' | tr 'A-Z' 'a-z')"
+          EXPECTED=6e57f935d4c7417029452b2d48b2d07520e8945d2ec51c54b77bb03dfde21601
+          if [ "$SIG" != "$EXPECTED" ]; then
+            echo "::error::APK is signed by an unexpected key ($SIG)"
+            exit 1
+          fi
+          echo "APK signed by the original Velnix key ✓"
+          keytool -printcert -jarfile "$AAB" | grep -iE 'Owner|SHA256' | head -4
+
+      - name: Assemble release assets
+        run: |
+          set -euo pipefail
+          V="${{ steps.ver.outputs.version }}"
+          mkdir -p release-assets
+          cp build/app/outputs/flutter-apk/app-release.apk "release-assets/velnix-$V.apk"
+          cp build/app/outputs/bundle/release/app-release.aab "release-assets/velnix-$V.aab"
+          ( cd release-assets && sha256sum velnix-* > SHA256SUMS.txt )
+          ls -l release-assets
+
+      - name: Publish GitHub Release with APK + AAB
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          V="${{ steps.ver.outputs.version }}"
+          TAG="${{ steps.ver.outputs.tag }}"
+          TITLE="${{ github.event.inputs.release_name }}"
+          if [ -z "$TITLE" ]; then TITLE="Velnix $V"; fi
+          cat > /tmp/release-notes.md <<'NOTES'
+          ## Velnix Android release
+
+          Signed with the original Velnix release key. Built by GitHub Actions from
+          the repository source; no signing material is stored in the code.
+
+          **Assets**
+          - `velnix-<version>.apk` — install directly on Android devices
+          - `velnix-<version>.aab` — upload to Google Play
+          - `SHA256SUMS.txt` — checksums
+
+          See `SHA256SUMS.txt` to verify your download.
+          NOTES
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$TAG" release-assets/* --clobber --repo "$GITHUB_REPOSITORY"
+          else
+            gh release create "$TAG" release-assets/* \
+              --title "$TITLE" \
+              --notes-file /tmp/release-notes.md \
+              --repo "$GITHUB_REPOSITORY"
+          fi
+          echo "Release published: https://github.com/$GITHUB_REPOSITORY/releases/tag/$TAG"
