@@ -1,7 +1,7 @@
 name: velnix
 description: Velnix Smart Order Management - Firebase integrated - engineering audit and fixes
 publish_to: none
-version: 0.7.0+16
+version: 0.7.0+17
 environment:
   sdk: '>=3.12.0 <4.0.0'
   flutter: '>=3.41.0'
