@@ -3,12 +3,14 @@ import 'package:flutter/material.dart';
 import 'package:flutter/foundation.dart';
 import 'package:firebase_core/firebase_core.dart';
 import 'package:firebase_app_check/firebase_app_check.dart';
+import 'package:firebase_auth/firebase_auth.dart';
 import 'live/live_app.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 import 'core/theme.dart';
 import 'core/runtime_config.dart';
 import 'core/firebase_configuration.dart';
 import 'core/app_check_gate.dart';
+import 'core/auth_persistence.dart';
 import 'data/demo_store.dart';
 import 'screens/login_screen.dart';
 import 'screens/shell_screen.dart';
@@ -50,6 +52,12 @@ Future<void> main() async {
       await Firebase.initializeApp();
     }
     config.validateProject(Firebase.app().options.projectId);
+    // Keep the employee signed in across restarts/visits until they explicitly
+    // sign out. Web only: native platforms persist the session on disk already.
+    await AuthPersistence(
+      isWeb: kIsWeb,
+      setLocal: () => FirebaseAuth.instance.setPersistence(Persistence.LOCAL),
+    ).ensure();
     const webSiteKey = String.fromEnvironment('FIREBASE_APPCHECK_SITE_KEY');
     const androidSiteKey = String.fromEnvironment(
       'VELNIX_ANDROID_APPCHECK_SITE_KEY',
