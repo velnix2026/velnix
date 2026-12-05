@@ -2981,21 +2981,7 @@ class _LiveOrderDetailState extends State<LiveOrderDetail> {
 
   /// Colour and icon for each confirmed carrier state. Colour alone never
   /// carries meaning: the icon and the Arabic label always accompany it.
-  Color _shippingColor(ShippingStatus? status) => switch (status) {
-    ShippingStatus.awaitingPickup => const Color(0xFFB26A00),
-    ShippingStatus.carrierWarehouse => const Color(0xFF5B4BC4),
-    ShippingStatus.outForDelivery => const Color(0xFF176391),
-    ShippingStatus.delivered => const Color(0xFF006D55),
-    ShippingStatus.partiallyDelivered => const Color(0xFF00756F),
-    ShippingStatus.deferred => const Color(0xFF965B10),
-    ShippingStatus.cancelled => VColors.danger,
-    ShippingStatus.returned => const Color(0xFF9F520E),
-    ShippingStatus.partiallyReturned => const Color(0xFFB15A12),
-    ShippingStatus.returnedWarehouse => const Color(0xFF7A3E0A),
-    ShippingStatus.inShippingToSender => const Color(0xFF8A4A0F),
-    ShippingStatus.clientReceivedReturn => const Color(0xFF6B3608),
-    null => VColors.muted,
-  };
+  Color _shippingColor(ShippingStatus? status) => shippingStatusColor(status);
 
   IconData _shippingIcon(ShippingStatus? status) => switch (status) {
     ShippingStatus.awaitingPickup => Icons.hourglass_top_outlined,

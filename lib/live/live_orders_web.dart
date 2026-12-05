@@ -1850,8 +1850,23 @@ class _WebOrdersView extends StatelessWidget {
       );
     }
     if (c.key == 'status') {
-      final status = o['status']?.toString() ?? 'created';
-      return _cellFrame(c.width, child: Center(child: _statusPill(status)));
+      // Show the carrier's live shipment state when the order is with a delivery
+      // company, otherwise the internal status. The delivery company moves the
+      // shipment, so the list must reflect that, not a stale internal value.
+      // Display-only (see [listStatusFor]); the internal status the store set is
+      // kept visible in the tooltip so nothing is hidden.
+      final internal = o['status']?.toString() ?? 'created';
+      final internalLabel = statusLabels[internal] ?? internal;
+      final s = listStatusFor(o);
+      final tip = s.label == internalLabel
+          ? s.label
+          : 'حالة الشحنة: ${s.label}\nالحالة الداخلية: $internalLabel';
+      return _cellFrame(
+        c.width,
+        child: Center(
+          child: Tooltip(message: tip, child: _statusPill(s.label, s.color)),
+        ),
+      );
     }
     final text = _text(o, c.key);
     final wrap = _wrapColumns.contains(c.key);
@@ -1883,27 +1898,19 @@ class _WebOrdersView extends StatelessWidget {
     );
   }
 
-  Widget _statusPill(String status) {
-    final label = statusLabels[status] ?? status;
-    final color = statusColors[status] ?? VColors.brand;
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-      decoration: BoxDecoration(
-        color: color.withValues(alpha: .12),
-        borderRadius: BorderRadius.circular(20),
-      ),
-      child: Text(
-        label,
-        maxLines: 1,
-        overflow: TextOverflow.ellipsis,
-        style: TextStyle(
-          color: color,
-          fontWeight: FontWeight.w800,
-          fontSize: 12,
-        ),
-      ),
-    );
-  }
+  Widget _statusPill(String label, Color color) => Container(
+    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+    decoration: BoxDecoration(
+      color: color.withValues(alpha: .12),
+      borderRadius: BorderRadius.circular(20),
+    ),
+    child: Text(
+      label,
+      maxLines: 1,
+      overflow: TextOverflow.ellipsis,
+      style: TextStyle(color: color, fontWeight: FontWeight.w800, fontSize: 12),
+    ),
+  );
 
   /// A fixed-width cell with the thin left rule that draws the grid's vertical
   /// lines (RTL rows lay the first column at the right, so the left border is

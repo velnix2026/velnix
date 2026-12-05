@@ -100,6 +100,45 @@ final statusColors = <String, Color>{
   for (final status in OrderStatus.values) status.name: status.color,
 };
 
+/// Colour for each carrier (Click) shipping state. Colour is never the only
+/// signal: the Arabic label always accompanies it. Shared by the orders list and
+/// the order-details banner so both always agree.
+Color shippingStatusColor(ShippingStatus? status) => switch (status) {
+  ShippingStatus.awaitingPickup => const Color(0xFFB26A00),
+  ShippingStatus.carrierWarehouse => const Color(0xFF5B4BC4),
+  ShippingStatus.outForDelivery => const Color(0xFF176391),
+  ShippingStatus.delivered => const Color(0xFF006D55),
+  ShippingStatus.partiallyDelivered => const Color(0xFF00756F),
+  ShippingStatus.deferred => const Color(0xFF965B10),
+  ShippingStatus.cancelled => VColors.danger,
+  ShippingStatus.returned => const Color(0xFF9F520E),
+  ShippingStatus.partiallyReturned => const Color(0xFFB15A12),
+  ShippingStatus.returnedWarehouse => const Color(0xFF7A3E0A),
+  ShippingStatus.inShippingToSender => const Color(0xFF8A4A0F),
+  ShippingStatus.clientReceivedReturn => const Color(0xFF6B3608),
+  null => VColors.muted,
+};
+
+/// The label + colour a LIST row shows for an order. When the order is with a
+/// delivery company and its live shipment state is known, the carrier state wins
+/// — it is the real-world progress the store cannot change (the delivery company
+/// moved it). Otherwise the internal status the store controls is shown.
+///
+/// This is presentation only: it is NEVER persisted, it never derives one status
+/// from the other and it never writes anything. The internal status keeps its
+/// own value in `status`/`internalStatus`; this only chooses what the chip says.
+({String label, Color color}) listStatusFor(Map<String, dynamic> order) {
+  final carrier = ShippingStatus.parse(order['shippingStatus']);
+  if (carrier != null) {
+    return (label: carrier.label, color: shippingStatusColor(carrier));
+  }
+  final status = order['status']?.toString() ?? 'created';
+  return (
+    label: statusLabels[status] ?? status,
+    color: statusColors[status] ?? VColors.brand,
+  );
+}
+
 const eventLabels = {
   'created': 'إنشاء الطلب',
   'edited': 'تعديل بيانات الطلب',
