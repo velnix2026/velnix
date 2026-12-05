@@ -76,6 +76,58 @@ String normalizeScannedCode(String raw) {
   return s;
 }
 
+/// Sanitizes user-supplied text before it is drawn on a voucher.
+///
+/// The PDF engine resolves each glyph rune against the embedded font BEFORE it
+/// applies the bidi algorithm. Any rune the Cairo font has no glyph for (the
+/// bidi/format controls an order note commonly carries, e.g. U+202A/U+202C from
+/// copied phone numbers) is replaced by a visible «missing glyph» box and, worse,
+/// SPLITS the run so the surrounding Arabic loses its bidi reordering and joined
+/// shaping — the exact garbled «رموز» a printed voucher showed.
+///
+/// This drops those invisible control characters and folds non-breaking and other
+/// exotic Unicode spaces (U+00A0, U+2000–U+200A, U+202F, U+205F, U+3000) to a
+/// normal space so wrapping and word ordering stay predictable. It only removes
+/// characters that must never be visible on paper; real letters, digits and
+/// punctuation are preserved untouched.
+String sanitizePrintText(String value) {
+  if (value.isEmpty) return value;
+  final out = StringBuffer();
+  for (final rune in value.runes) {
+    // Invisible bidirectional/format controls: LRM, RLM, embeddings/overrides
+    // (LRE/RLE/PDF/LRO/RLO), isolates (LRI/RLI/FSI/PDI), word joiner, ZWSP/ZWNJ/ZWJ
+    // and the BOM. None of these should ever reach a printed page.
+    if (rune == 0x200B ||
+        rune == 0x200C ||
+        rune == 0x200D ||
+        rune == 0x200E ||
+        rune == 0x200F ||
+        rune == 0xFEFF ||
+        (rune >= 0x202A && rune <= 0x202E) ||
+        (rune >= 0x2066 && rune <= 0x2069)) {
+      continue;
+    }
+    // Other C0/C1 control characters (keep tab and newline, which the layout
+    // understands): they would also render as boxes.
+    if ((rune < 0x20 && rune != 0x09 && rune != 0x0A) ||
+        (rune >= 0x7F && rune <= 0x9F)) {
+      continue;
+    }
+    // Fold Unicode spaces to a plain space.
+    if (rune == 0x00A0 ||
+        rune == 0x1680 ||
+        (rune >= 0x2000 && rune <= 0x200A) ||
+        rune == 0x202F ||
+        rune == 0x205F ||
+        rune == 0x3000) {
+      out.write(' ');
+      continue;
+    }
+    out.writeCharCode(rune);
+  }
+  return out.toString();
+}
+
 /// The QR payload is the SAME stable reference as the barcode (the sequential
 /// `VNX-000039`, or the legacy `VNX-<docId>`). It carries no customer data, no
 /// token and no access grant; the scanner resolves it server-side through
@@ -376,7 +428,8 @@ class OrderInvoicePdf {
     ];
   }
 
-  static String _text(dynamic value) => value?.toString().trim() ?? '';
+  static String _text(dynamic value) =>
+      sanitizePrintText(value?.toString().trim() ?? '');
 
   /// Builds the single voucher page object for [order]. Exposed so tests can
   /// measure that the content really fits the printable box in both
@@ -512,35 +565,42 @@ class OrderInvoicePdf {
     final time = created == null
         ? null
         : '${created.hour.toString().padLeft(2, '0')}:${created.minute.toString().padLeft(2, '0')}';
-    final pageName = order['pageName']?.toString() ?? '';
+    final pageName = sanitizePrintText(order['pageName']?.toString() ?? '');
     final pageLogo = _pageLogo(order['logoDataUri']);
     final voucherType = voucherTypeLabel(order['orderType']);
-    final pagePhone = order['pagePhone']?.toString().trim() ?? '';
-    final pageWhatsapp = order['pageWhatsapp']?.toString().trim() ?? '';
+    final pagePhone = sanitizePrintText(
+      order['pagePhone']?.toString().trim() ?? '',
+    );
+    final pageWhatsapp = sanitizePrintText(
+      order['pageWhatsapp']?.toString().trim() ?? '',
+    );
     final colored = template == OrderTemplate.professional && !thermal;
     final brandColor = colored ? PdfColors.indigo800 : PdfColors.black;
 
-    pw.Widget row(String name, dynamic value) => pw.RichText(
-      overflow: pw.TextOverflow.span,
-      text: pw.TextSpan(
-        children: [
-          pw.TextSpan(
-            text: '$name: ',
-            style: pw.TextStyle(font: bold, fontSize: thermal ? 7.5 : 10),
-          ),
-          pw.TextSpan(
-            text:
-                '${value?.toString().isNotEmpty == true ? value.toString() : '—'}\n',
-            style: pw.TextStyle(font: font, fontSize: thermal ? 7.5 : 10),
-          ),
-        ],
-      ),
-    );
+    pw.Widget row(String name, dynamic value) {
+      final text = sanitizePrintText(value?.toString().trim() ?? '');
+      return pw.RichText(
+        overflow: pw.TextOverflow.span,
+        text: pw.TextSpan(
+          children: [
+            pw.TextSpan(
+              text: '$name: ',
+              style: pw.TextStyle(font: bold, fontSize: thermal ? 7.5 : 10),
+            ),
+            pw.TextSpan(
+              text: '${text.isNotEmpty ? text : '—'}\n',
+              style: pw.TextStyle(font: font, fontSize: thermal ? 7.5 : 10),
+            ),
+          ],
+        ),
+      );
+    }
+
     // A single very long paragraph cannot be split by MultiPage and can overflow
     // a small page. Long free-text values are emitted as bounded chunks so the
     // page flow keeps every character visible and the symbols land intact.
     pw.Widget flowRow(String name, dynamic value) {
-      final text = value?.toString().trim() ?? '';
+      final text = sanitizePrintText(value?.toString().trim() ?? '');
       if (text.isEmpty) return row(name, value);
       const chunk = 220;
       if (text.length <= chunk) return row(name, text);
@@ -939,7 +999,7 @@ class OrderInvoicePdf {
   /// fits one page at full font size. Truncation is explicit (ellipsis) and only
   /// ever affects over-long free text, never a critical field or the barcode.
   static String _bounded(dynamic value, int max) {
-    final text = value?.toString().trim() ?? '';
+    final text = sanitizePrintText(value?.toString().trim() ?? '');
     if (text.length <= max) return text;
     return '${text.substring(0, max).trimRight()}…';
   }

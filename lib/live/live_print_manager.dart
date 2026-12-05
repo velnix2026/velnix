@@ -176,6 +176,12 @@ class _PrintManagerScreenState extends State<PrintManagerScreen> {
           ),
         );
       }
+      // Brand every voucher with its OWN page logo/contact, exactly like the
+      // list, barcode and single-order print paths. Without this the web Print
+      // Manager printed the header without its page logo.
+      fetched
+        ..clear()
+        ..addAll(await decorateOrdersForPrint(fetched));
       if (!mounted) return;
       List<String> incomplete = const [];
       try {
@@ -494,6 +500,11 @@ class _PrintManagerScreenState extends State<PrintManagerScreen> {
         ),
       );
     }
+    // Brand every voucher with its OWN page logo/contact, like every other
+    // print path, so reusing the screen for another batch keeps the branding.
+    fetched
+      ..clear()
+      ..addAll(await decorateOrdersForPrint(fetched));
     if (!mounted) return;
     setState(() {
       batch = b;

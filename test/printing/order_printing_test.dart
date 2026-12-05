@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -198,6 +199,56 @@ void main() {
           format: PdfPageFormat.a4,
         ),
         throwsA(isA<FormatException>()),
+      );
+    });
+  });
+
+  // Regression: an order note pasted from a phone often carries the Unicode
+  // bidi embedding controls U+202A/U+202C and a non-breaking space U+00A0. The
+  // PDF engine resolves glyphs BEFORE applying bidi, so a rune the Cairo font
+  // lacks was replaced by a visible «missing glyph» box that also split the run
+  // and scrambled the whole Arabic line. sanitizePrintText must drop those
+  // controls before any text reaches the PDF.
+  group('voucher text sanitization', () {
+    // The exact shape of the real offending note: LRE, NBSPs, PDF.
+    const mixedNote = '\u202A+965\u00A06500\u00A01481\u202Cرقمي خارجي';
+
+    test('strips bidi controls and folds exotic spaces', () {
+      expect(sanitizePrintText(mixedNote), '+965 6500 1481رقمي خارجي');
+    });
+
+    test('keeps real letters, digits and punctuation untouched', () {
+      const safe = 'طلب 1481 — عميل #٥، جاهز!';
+      expect(sanitizePrintText(safe), safe);
+    });
+
+    test('removes every invisible control rune', () {
+      final dirty = String.fromCharCodes([
+        0x202A, 0x202B, 0x202C, 0x202D, 0x202E, // embeddings/overrides
+        0x2066, 0x2067, 0x2068, 0x2069, // isolates
+        0x200B, 0x200C, 0x200D, 0x200E, 0x200F, 0xFEFF, // zero-width / marks
+        0x01, 0x07, // C0 controls (keep \t and \n)
+      ]);
+      for (final rune in sanitizePrintText(dirty).runes) {
+        expect(rune, anyOf(0x09, 0x0A));
+      }
+    });
+
+    test('generating the offending note prints no missing-glyph box', () async {
+      final messages = <String>[];
+      await runZoned(
+        () => OrderInvoicePdf.generate(
+          order: syntheticOrder(extra: {'note': mixedNote}),
+          format: PdfPageFormat.a4,
+        ),
+        zoneSpecification: ZoneSpecification(
+          print: (_, _, _, line) => messages.add(line),
+        ),
+      );
+      expect(
+        messages.where((m) => m.contains('Unable to find a font to draw')),
+        isEmpty,
+        reason: 'no rune in the voucher may lack a font glyph',
       );
     });
   });
