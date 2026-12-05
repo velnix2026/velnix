@@ -165,5 +165,14 @@ void main() {
     expect(find.text('حجم الدفعة الصغيرة'), findsNothing);
     // …and one press prints the whole remaining range.
     expect(find.textContaining('طباعة الكل (1–3)'), findsOneWidget);
+    // Regression: the fetched orders must actually be printable. An earlier
+    // change cleared the cache before decorating it, so every row rendered as
+    // unavailable and printing reported "لا توجد طلبات قابلة للطباعة".
+    expect(
+      find.text('غير متاح (لا تملك صلاحية عرضه)'),
+      findsNothing,
+      reason: 'every fetched order must remain printable',
+    );
+    expect(find.text('VNX-000order_1'), findsOneWidget);
   });
 }

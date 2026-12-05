@@ -178,10 +178,14 @@ class _PrintManagerScreenState extends State<PrintManagerScreen> {
       }
       // Brand every voucher with its OWN page logo/contact, exactly like the
       // list, barcode and single-order print paths. Without this the web Print
-      // Manager printed the header without its page logo.
+      // Manager printed the header without its page logo. Decorate the fetched
+      // orders BEFORE clearing the cache: `decorateOrdersForPrint` returns a new
+      // list, so clearing first passed it an empty list and left every row
+      // unprintable ("لا توجد طلبات قابلة للطباعة في هذا النطاق").
+      final decorated = await decorateOrdersForPrint(fetched);
       fetched
         ..clear()
-        ..addAll(await decorateOrdersForPrint(fetched));
+        ..addAll(decorated);
       if (!mounted) return;
       List<String> incomplete = const [];
       try {
@@ -502,9 +506,11 @@ class _PrintManagerScreenState extends State<PrintManagerScreen> {
     }
     // Brand every voucher with its OWN page logo/contact, like every other
     // print path, so reusing the screen for another batch keeps the branding.
+    // Decorate before clearing the cache (see `_load`).
+    final decorated = await decorateOrdersForPrint(fetched);
     fetched
       ..clear()
-      ..addAll(await decorateOrdersForPrint(fetched));
+      ..addAll(decorated);
     if (!mounted) return;
     setState(() {
       batch = b;
