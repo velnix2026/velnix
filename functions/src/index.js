@@ -1597,9 +1597,12 @@ exports.recoverStuckDispatch=callable(async req=>{
   const outcome=await recoverStuckDispatch(ref,user,{source:'manual'});
   return {ok:true,outcome};
 });
-// Low-frequency automatic status polling. Conservative caps because Click's
-// rate-limit policy is not documented: every 15 minutes, at most 10 orders,
-// 240-minute per-order backoff, and a stop after 5 consecutive failures.
+// Frequent automatic status polling so a carrier change reaches the delivery
+// cards quickly. Click's rate-limit policy is not documented, so the caps stay
+// conservative and bounded: every 2 minutes, at most 40 orders per run (runs are
+// serialized by maxInstances:1), a 2-minute per-order re-poll
+// (CLICK_SYNC_INTERVAL_MS), a 240-minute per-order backoff after failures, and a
+// stop after 5 consecutive failures.
 exports.syncClickStatuses=onSchedule({schedule:'every 2 minutes',region:REGION,timeZone:'Etc/UTC',timeoutSeconds:120,maxInstances:1},async()=>{
   const deadline=Date.now()+95000;
   const actor={id:'scheduler:click',name:'مزامنة Click التلقائية'};
