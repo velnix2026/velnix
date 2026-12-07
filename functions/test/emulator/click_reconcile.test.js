@@ -368,7 +368,7 @@ test('an interrupted send with an expired lock resolves via a read-only getorder
   // keeps tracking it (the regression this test locks down).
   assert.ok(data.nextClickSyncAt,'a recovered order keeps a next sync time');
   const delta=data.nextClickSyncAt.toMillis()-Date.now();
-  assert.ok(delta>0&&delta<=15*60*1000+5000,'next sync is scheduled within the polling interval');
+  assert.ok(delta>0&&delta<=2*60*1000+5000,'next sync is scheduled within the polling interval');
 
   // Run the scheduler again shortly after making the poll due: it must pick the
   // recovered order up and apply the Click status without re-sending.
