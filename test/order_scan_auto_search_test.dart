@@ -206,4 +206,54 @@ void main() {
       reason: 'a not-found scan must report a clear message',
     );
   });
+
+  testWidgets('scans accumulate by default — no «مسح متتالي» needed', (
+    tester,
+  ) async {
+    VelnixGateway.instance = VelnixGateway.forTesting((name, data) async {
+      switch (name) {
+        case 'searchOrders':
+          final q = data['query']?.toString() ?? '';
+          if (q == 'VNX-000001') {
+            return {
+              'items': [order('a', 'VNX-000001', 'طلب أ')],
+              'nextAfterId': null,
+              'limited': false,
+            };
+          }
+          if (q == 'VNX-000002') {
+            return {
+              'items': [order('b', 'VNX-000002', 'طلب ب')],
+              'nextAfterId': null,
+              'limited': false,
+            };
+          }
+          return {'items': <dynamic>[], 'nextAfterId': null, 'limited': false};
+        case 'listOrders':
+          return {'items': <dynamic>[], 'nextAfterId': null};
+        case 'listCompanies':
+        case 'listAllowedPages':
+        case 'listOrderCreators':
+          return {'items': <dynamic>[], 'more': false, 'afterId': null};
+      }
+      throw StateError('Unexpected call $name');
+    });
+
+    await tester.pumpWidget(app(LiveOrders(policy: gm())));
+    await tester.pumpAndSettle();
+
+    final dynamic s = tester.state(find.byType(LiveOrders));
+    await s.webRunScan('VNX-000001');
+    await tester.pumpAndSettle();
+    await s.webRunScan('VNX-000002');
+    await tester.pumpAndSettle();
+
+    expect(
+      s.rows.length,
+      2,
+      reason: 'a second scan must ADD to the first, never replace it',
+    );
+    expect(find.text('طلب أ'), findsOneWidget);
+    expect(find.text('طلب ب'), findsOneWidget);
+  });
 }

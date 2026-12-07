@@ -27,6 +27,12 @@ const {buildSearchFields}=require('./search');
 const {bumpSync}=require('./sync');
 initializeApp();const db=getFirestore();
 const REGION='europe-west1';
+// Carrier (Click) status polling cadence. Click moves a shipment only a few times
+// a day, so a short interval keeps the store's delivery cards within a couple of
+// minutes of the carrier. The per-order failure backoff (nextClickSyncDecision)
+// and the terminal-state stop still protect Click's undocumented rate limit, so a
+// fast interval never turns into an unbounded retry storm.
+const CLICK_SYNC_INTERVAL_MS=2*60*1000;
 
 // Real-time sync: one tiny `sync/global` revision document, bumped by these
 // triggers on every order/company/notice write. Each signed-in client holds a
@@ -1225,7 +1231,7 @@ async function dispatchOrder(ref,user){
             shippingStatusUpdatedAt:p.statusDateMs!==null?Timestamp.fromMillis(p.statusDateMs):now,
             clickStatusRaw:p.rawStatus,clickStatusDate:p.statusDate,clickStatusDateMs:p.statusDateMs,clickStatusNote:p.note,clickAmounts:p.amounts,
             clickStatusVerified:isApiConfirmed(p.shippingStatus),clickAcceptanceState:acceptanceStateForShipping(p.shippingStatus),
-            clickSyncState:'ok',clickSyncFailures:0,nextClickSyncAt:terminal?null:Timestamp.fromMillis(Date.now()+15*60*1000),
+            clickSyncState:'ok',clickSyncFailures:0,nextClickSyncAt:terminal?null:Timestamp.fromMillis(Date.now()+CLICK_SYNC_INTERVAL_MS),
             dispatchReviewReason:FieldValue.delete(),
             ...buildSearchFields({...current.data(),shippingStatus:p.shippingStatus,internalStatus:internalStatusOf(current.data())})});
         } else {
@@ -1282,7 +1288,7 @@ async function dispatchOrder(ref,user){
           shippingStatusUpdatedAt:p.statusDateMs!==null?Timestamp.fromMillis(p.statusDateMs):now,
           clickStatusRaw:p.rawStatus,clickStatusDate:p.statusDate,clickStatusDateMs:p.statusDateMs,clickStatusNote:p.note,clickAmounts:p.amounts,
           clickStatusVerified:isApiConfirmed(p.shippingStatus),clickAcceptanceState:acceptanceStateForShipping(p.shippingStatus),
-          clickSyncState:'ok',clickSyncFailures:0,nextClickSyncAt:terminal?null:Timestamp.fromMillis(Date.now()+15*60*1000),
+          clickSyncState:'ok',clickSyncFailures:0,nextClickSyncAt:terminal?null:Timestamp.fromMillis(Date.now()+CLICK_SYNC_INTERVAL_MS),
           dispatchReviewReason:FieldValue.delete(),
           ...buildSearchFields({...current.data(),shippingStatus:p.shippingStatus,internalStatus:internalStatusOf(current.data())})});
         await addEvent(ref.id,'dispatch_exception_resolved',user,{outcome:'shipment_exists',rawStatus:p.rawStatus,source:'dispatch_verification'},tx);
@@ -1391,7 +1397,7 @@ exports.reconcileClickShipment=callable(async req=>{
     // is allowed from any internal status; it never overwrites `status`.
     if(internalStatusOf(o)===null&&!['dispatched','inTransit'].includes(o.status))fail('failed-precondition','لا يمكن ربط شحنة Click بهذه الحالة');
     tx.update(ref,{providerOrderId:clickOrderId,clickOrderRef,clickClientSerial,shippingStatus:state,shippingStatusSource:'manual',shippingStatusUpdatedAt:FieldValue.serverTimestamp(),dispatchState:'sent',deliveryAccepted:true,sentAt:o.sentAt||FieldValue.serverTimestamp(),
-      clickAcceptanceState:acceptanceStateForShipping(state),clickSyncState:'ok',dispatchReviewReason:FieldValue.delete(),nextClickSyncAt:['delivered','cancelled'].includes(state)?null:Timestamp.fromMillis(Date.now()+15*60*1000),
+      clickAcceptanceState:acceptanceStateForShipping(state),clickSyncState:'ok',dispatchReviewReason:FieldValue.delete(),nextClickSyncAt:['delivered','cancelled'].includes(state)?null:Timestamp.fromMillis(Date.now()+CLICK_SYNC_INTERVAL_MS),
       ...buildSearchFields({...o,shippingStatus:state,providerOrderId:clickOrderId,clickOrderRef,internalStatus:internalStatusOf(o)||o.internalStatus}),
       internalStatus:internalStatusOf(o)||o.internalStatus,hasDelivery:true,nextPollAt:null,syncError:null,lastSyncAt:FieldValue.serverTimestamp(),revision:FieldValue.increment(1),updatedAt:FieldValue.serverTimestamp()});
     await addEvent(ref.id,'click_reconciled',user,{clickOrderId,clickOrderRef,shippingStatus:state,reason},tx);
@@ -1457,7 +1463,7 @@ async function syncClickOrderForRef(ref,actor,{source='manual',checkActor=null}=
     const current=await tx.get(ref),o=current.data();
     if(o?.clickSyncLockId!==lockId)fail('aborted','تغيّر قفل مزامنة Click');
     const now=FieldValue.serverTimestamp();
-    const next=Timestamp.fromMillis(Date.now()+15*60*1000);
+    const next=Timestamp.fromMillis(Date.now()+CLICK_SYNC_INTERVAL_MS);
     const currentSource=o.shippingStatusSource;
     const currentMs=Number.isFinite(o.clickStatusDateMs)?o.clickStatusDateMs:null;
     const incomingMs=parsed.statusDateMs;
@@ -1544,7 +1550,7 @@ async function recoverStuckDispatch(ref,actor,{source='scheduled'}={}){
             // is terminal, in which case follow the existing stop policy. This
             // keeps the recovered order in the syncClickStatuses sweep instead
             // of stranding it with nextClickSyncAt:null.
-            const pollNext=Timestamp.fromMillis(Date.now()+15*60*1000);
+            const pollNext=Timestamp.fromMillis(Date.now()+CLICK_SYNC_INTERVAL_MS);
             const isTerminal=['delivered','cancelled'].includes(parsed.shippingStatus);
             await db.runTransaction(async tx=>{
               const cur=await tx.get(ref);if(cur.data()?.dispatchState!=='sending')return;
@@ -1594,11 +1600,11 @@ exports.recoverStuckDispatch=callable(async req=>{
 // Low-frequency automatic status polling. Conservative caps because Click's
 // rate-limit policy is not documented: every 15 minutes, at most 10 orders,
 // 240-minute per-order backoff, and a stop after 5 consecutive failures.
-exports.syncClickStatuses=onSchedule({schedule:'every 15 minutes',region:REGION,timeZone:'Etc/UTC',timeoutSeconds:180,maxInstances:1},async()=>{
-  const deadline=Date.now()+150000;
+exports.syncClickStatuses=onSchedule({schedule:'every 2 minutes',region:REGION,timeZone:'Etc/UTC',timeoutSeconds:120,maxInstances:1},async()=>{
+  const deadline=Date.now()+95000;
   const actor={id:'scheduler:click',name:'مزامنة Click التلقائية'};
   let checked=0,updated=0,failed=0,skipped=0,recovered=0,consecutiveFailures=0;
-  const snap=await db.collection('orders').where('nextClickSyncAt','<=',Timestamp.now()).orderBy('nextClickSyncAt').limit(10).get();
+  const snap=await db.collection('orders').where('nextClickSyncAt','<=',Timestamp.now()).orderBy('nextClickSyncAt').limit(40).get();
   for(const doc of snap.docs){
     if(Date.now()>=deadline)break;
     const o=doc.data();

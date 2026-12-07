@@ -157,11 +157,13 @@ class _LiveOrdersState extends State<LiveOrders> {
   int? webHover;
 
   // ---- Web-only barcode-scan state (driven by live_orders_web.dart) ----
-  // «مسح متتالي»: when ON, each finished scan ADDS its matches to the current
-  // results (de-duplicated) and selects them, so a run of scanned orders is
-  // ready for a bulk action. Default OFF keeps the normal replace semantics.
-  // Android never sets or reads these; its search field is untouched.
-  bool webScanBulk = false;
+  // Scanned barcodes ACCUMULATE by default: each finished scan ADDS its matches
+  // to the current results (de-duplicated) and selects them, so a run of scanned
+  // orders is ready for a bulk action and a later scan never replaces an earlier
+  // one. The «مسح متتالي» toggle can still turn accumulation off for an
+  // ordinary single-result search. Android never sets or reads these; its search
+  // field is untouched.
+  bool webScanBulk = true;
   // Transient feedback shown under the search box after a scan (added count /
   // not-found / bulk hint). Informational only — it never blocks the next scan.
   String? webScanStatus;
@@ -320,12 +322,12 @@ class _LiveOrdersState extends State<LiveOrders> {
   /// Web-only: the barcode scanner finished reading [code] in the global search
   /// box, so the search runs immediately — no Enter and no «بحث» tap.
   ///
-  /// Single mode replaces the list with the code's match, identical to a typed
-  /// search, so the exact same permissions/filters the page already applies
-  /// decide what is visible. Bulk mode («مسح متتالي») instead ADDS the code's
+  /// Result accumulation is the DEFAULT: each finished scan ADDS the code's
   /// matches to the current results without duplicates and selects them, ready
-  /// for a bulk action. Neither path widens access: both go through the same
-  /// `searchOrders` the page always uses.
+  /// for a bulk action, so the next scan never replaces the previous one. The
+  /// «مسح متتالي» toggle can still switch to single mode, which replaces the list
+  /// with the code's match, identical to a typed search. Neither path widens
+  /// access: both go through the same `searchOrders` the page always uses.
   Future<void> webRunScan(String code) async {
     final needle = normalizeScannedCode(code);
     if (needle.length < 2) return;
