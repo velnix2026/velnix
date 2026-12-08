@@ -1043,17 +1043,7 @@ class _LiveShellState extends State<LiveShell> with WidgetsBindingObserver {
         if (!pushRouting.shouldPresentForeground(message.data['noticeId'])) {
           return;
         }
-        if (mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(
-              content: const Text('لديك تحديث جديد في Velnix'),
-              action: SnackBarAction(
-                label: 'فتح',
-                onPressed: () => openPush(message),
-              ),
-            ),
-          );
-        }
+        _showUpdateBanner(PushRouting.orderTarget(message.data));
       });
       openedPush = FirebaseMessaging.onMessageOpenedApp.listen(openPush);
       FirebaseMessaging.instance
@@ -1089,12 +1079,39 @@ class _LiveShellState extends State<LiveShell> with WidgetsBindingObserver {
     );
   }
 
+  /// Shows the foreground "new update" banner for an incoming push. A newer push
+  /// replaces the current one instead of queuing, so the banner never piles up.
+  void _showUpdateBanner(String? orderId) {
+    if (!mounted) return;
+    updateBannerTimer?.cancel();
+    setState(() {
+      updateOrderId = orderId;
+      updateBannerVisible = true;
+    });
+    updateBannerTimer = Timer(const Duration(seconds: 12), _hideUpdateBanner);
+  }
+
+  void _hideUpdateBanner() {
+    updateBannerTimer?.cancel();
+    updateBannerTimer = null;
+    if (mounted && updateBannerVisible) {
+      setState(() => updateBannerVisible = false);
+    }
+  }
+
+  void _openUpdateOrder() {
+    final id = updateOrderId;
+    _hideUpdateBanner();
+    if (id != null && id.isNotEmpty) openOrder(id);
+  }
+
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     SyncService.instance.stop();
     foregroundPush?.cancel();
     openedPush?.cancel();
+    updateBannerTimer?.cancel();
     super.dispose();
   }
 
@@ -1121,6 +1138,15 @@ class _LiveShellState extends State<LiveShell> with WidgetsBindingObserver {
   String? selectedStatus;
   String selectedBucket = 'all';
   int refreshVersion = 0;
+
+  // Foreground "new update" banner. It is rendered INSIDE the shell body, never
+  // as an overlay, so it pushes the page down instead of covering it, and it
+  // carries an explicit close button plus an auto-hide timer so it is always
+  // dismissible — including on web, where a queued SnackBar could otherwise
+  // linger until the page was reloaded.
+  bool updateBannerVisible = false;
+  String? updateOrderId;
+  Timer? updateBannerTimer;
 
   /// One nested navigator per top-level destination so detail pages push inside
   /// the shell body. That keeps the app bar and the bottom bar mounted across
@@ -1612,56 +1638,133 @@ class _LiveShellState extends State<LiveShell> with WidgetsBindingObserver {
             ],
           ),
         ),
-        body: Row(
+        body: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            if (wide)
-              Container(
-                width: extended && !railCollapsed ? 230 : 85,
-                decoration: const BoxDecoration(
-                  color: Colors.white,
-                  border: Border(left: BorderSide(color: VColors.line)),
-                ),
-                child: SafeArea(
-                  child: Column(
-                    children: [
-                      Align(
-                        alignment: AlignmentDirectional.centerStart,
-                        child: IconButton(
-                          tooltip: railCollapsed
-                              ? 'توسيع القائمة'
-                              : 'طي القائمة',
-                          onPressed: () =>
-                              setState(() => railCollapsed = !railCollapsed),
-                          icon: Icon(
-                            railCollapsed
-                                ? Icons.chevron_right_outlined
-                                : Icons.chevron_left_outlined,
-                          ),
-                        ),
+            if (updateBannerVisible)
+              UpdateNoticeBanner(
+                onOpen: _openUpdateOrder,
+                onClose: _hideUpdateBanner,
+              ),
+            Expanded(
+              child: Row(
+                children: [
+                  if (wide)
+                    Container(
+                      width: extended && !railCollapsed ? 230 : 85,
+                      decoration: const BoxDecoration(
+                        color: Colors.white,
+                        border: Border(left: BorderSide(color: VColors.line)),
                       ),
-                      Expanded(
-                        child: ListView(
-                          padding: const EdgeInsets.symmetric(vertical: 6),
+                      child: SafeArea(
+                        child: Column(
                           children: [
-                            for (final index in entries)
-                              _navEntry(
-                                index,
-                                expanded: extended && !railCollapsed,
+                            Align(
+                              alignment: AlignmentDirectional.centerStart,
+                              child: IconButton(
+                                tooltip: railCollapsed
+                                    ? 'توسيع القائمة'
+                                    : 'طي القائمة',
+                                onPressed: () => setState(
+                                  () => railCollapsed = !railCollapsed,
+                                ),
+                                icon: Icon(
+                                  railCollapsed
+                                      ? Icons.chevron_right_outlined
+                                      : Icons.chevron_left_outlined,
+                                ),
                               ),
+                            ),
+                            Expanded(
+                              child: ListView(
+                                padding: const EdgeInsets.symmetric(
+                                  vertical: 6,
+                                ),
+                                children: [
+                                  for (final index in entries)
+                                    _navEntry(
+                                      index,
+                                      expanded: extended && !railCollapsed,
+                                    ),
+                                ],
+                              ),
+                            ),
+                            _accountPanel(expanded: extended && !railCollapsed),
                           ],
                         ),
                       ),
-                      _accountPanel(expanded: extended && !railCollapsed),
-                    ],
-                  ),
-                ),
+                    ),
+                  Expanded(child: _tabs(entries)),
+                ],
               ),
-            Expanded(child: _tabs(entries)),
+            ),
           ],
         ),
       ),
     );
   }
+}
+
+/// Foreground "new update" notice for [LiveShell], shown as a plain in-body
+/// widget rather than an overlay.
+///
+/// It lives in the shell body's column, so it pushes the page down and can
+/// never cover the content, the bottom navigation or the platform keyboard — the
+/// failure mode a floating SnackBar showed. It always offers an explicit close
+/// action, so it is dismissible on every platform, including web where a queued
+/// SnackBar could otherwise linger until the page was reloaded.
+class UpdateNoticeBanner extends StatelessWidget {
+  const UpdateNoticeBanner({
+    super.key,
+    required this.onOpen,
+    required this.onClose,
+  });
+
+  /// Opens the notification's order.
+  final VoidCallback onOpen;
+
+  /// Dismisses the banner.
+  final VoidCallback onClose;
+
+  @override
+  Widget build(BuildContext context) => Material(
+    color: VColors.navy,
+    child: Padding(
+      padding: const EdgeInsets.fromLTRB(14, 6, 6, 6),
+      child: Row(
+        children: [
+          const Icon(
+            Icons.notifications_active_outlined,
+            color: Colors.white,
+            size: 20,
+          ),
+          const SizedBox(width: 10),
+          const Expanded(
+            child: Text(
+              'لديك تحديث جديد في Velnix',
+              style: TextStyle(
+                color: Colors.white,
+                fontFamily: 'Cairo',
+                fontWeight: FontWeight.w700,
+                fontSize: 13.5,
+              ),
+            ),
+          ),
+          TextButton(
+            onPressed: onOpen,
+            style: TextButton.styleFrom(foregroundColor: Colors.white),
+            child: const Text('فتح'),
+          ),
+          IconButton(
+            tooltip: 'إغلاق',
+            visualDensity: VisualDensity.compact,
+            onPressed: onClose,
+            icon: const Icon(Icons.close, color: Colors.white, size: 18),
+          ),
+        ],
+      ),
+    ),
+  );
 }
 
 /// Phone-only bottom navigation for [LiveShell].
