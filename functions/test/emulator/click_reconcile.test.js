@@ -38,7 +38,7 @@ const salesAuth={uid:'click_sales',token:{email_verified:true,firebase:{sign_in_
 before(async()=>{
   // Keep this file idempotent when a local emulator is reused between runs.
   for(const [field,values] of [
-    ['clickOrderRef',['VNX-CLICK-TEST-20261019-d','REF-AMBIGUOUS-SEND','REF-UNIQUE-1','REF-UNIQUE-2','REF-API-CONFIRMED','REF-GENERIC']],
+    ['clickOrderRef',['VNX-CLICK-TEST-20261019-d','REF-AMBIGUOUS-SEND','REF-UNIQUE-1','REF-UNIQUE-2','REF-API-CONFIRMED','REF-GENERIC','VNX-900001','VNX-900002','VNX-900777','VNX-click_no_number']],
     ['providerOrderId',['1318368','7777777','7777778','8888888']],
   ]){
     for(const value of values){
@@ -87,7 +87,7 @@ test('a pre-send credential failure never starts the carrier call and stays safe
   const backup=secret.data();
   await db.doc('companySecrets/click_fixture').delete();
   try {
-    const ref=await clickOrder('click_pre_send_failure');
+    const ref=await clickOrder('click_pre_send_failure',{orderNumber:'VNX-900001'});
     await assert.rejects(dispatch(ref.id),{code:'failed-precondition'});
     assert.equal(clickSendCalls,0,'Click must never be contacted when credentials cannot be prepared');
     const data=(await ref.get()).data();
@@ -100,18 +100,30 @@ test('a pre-send credential failure never starts the carrier call and stays safe
     await db.doc('companySecrets/click_fixture').set(backup);
   }
 });
-test('a transient dispatch failure persists the deterministic merchant reference for verification',async()=>{
+test('a transient dispatch failure persists the sequential order number as the merchant reference for verification',async()=>{
   clickSendCalls=0;clickReadCalls=0;
   // A 503 is not a rejection: the shipment may exist. It must keep the exact
-  // reference so a read-only getorder can verify it later.
+  // reference so a read-only getorder can verify it later. The reference is the
+  // sequential order number (Click's «كود التاجر»), not the Firestore id.
   clickSendError=Object.assign(new Error('click_send_rejected'),{code:'click_send_rejected',httpStatus:503});
   clickReadError=Object.assign(new Error('timeout'),{name:'AbortError'});
-  const ref=await clickOrder('click_rejected_ref');
+  const ref=await clickOrder('click_rejected_ref',{orderNumber:'VNX-900777'});
   await assert.rejects(dispatch(ref.id),{code:'unavailable'});
   const data=(await ref.get()).data();
   assert.equal(data.dispatchState,'needs_review');
-  assert.equal(data.clickOrderRef,'VNX-'+ref.id,'the deterministic reference is persisted before any read');
+  assert.equal(data.clickOrderRef,'VNX-900777','the sequential order number is persisted before any read');
+  assert.equal(data.clickOrderRef.includes(ref.id),false,'the Firestore id must not be used as the merchant reference');
   assert.ok(data.nextClickSyncAt,'the failed dispatch is scheduled for automatic verification');
+  clickSendError=null;clickReadError=null;
+});
+test('a legacy order without an order number still gets a deterministic reference',async()=>{
+  clickSendCalls=0;clickReadCalls=0;
+  clickSendError=Object.assign(new Error('click_send_rejected'),{code:'click_send_rejected',httpStatus:503});
+  clickReadError=Object.assign(new Error('timeout'),{name:'AbortError'});
+  const ref=await clickOrder('click_no_number');
+  await assert.rejects(dispatch(ref.id),{code:'unavailable'});
+  const data=(await ref.get()).data();
+  assert.equal(data.clickOrderRef,'VNX-'+ref.id,'a legacy order falls back to the id form');
   clickSendError=null;clickReadError=null;
 });
 test('a confirmed read auto-resolves an uncertain dispatch without creating a shipment',async()=>{
@@ -249,7 +261,7 @@ test('a stale Click status cannot replace a newer API-confirmed state',async()=>
 test('a definite Click rejection never leaves a review state or a phantom shipment',async()=>{
   clickSendCalls=0;clickReadCalls=0;clickReadError=null;
   clickSendError=Object.assign(new Error('click_send_rejected'),{code:'click_send_rejected',httpStatus:400,code2:'validation'});
-  const ref=await clickOrder('click_definite_rejection');
+  const ref=await clickOrder('click_definite_rejection',{orderNumber:'VNX-900002'});
   await assert.rejects(dispatch(ref.id),{code:'failed-precondition'});
   assert.equal(clickSendCalls,1);
   assert.equal(clickReadCalls,0,'a definite rejection does not need a verification read');

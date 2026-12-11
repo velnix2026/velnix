@@ -17,7 +17,7 @@ const {allowedUrl,encryptSecret,decryptSecret,vendorRequest,verifyWebhook,remote
 const {orderForUser}=require('./order_view');
 const {deletionStateFor,carrierSnapshot,shouldRecordReview}=require('./carrier_deletion');
 const {providerFor,requireOperationalProvider}=require('./providers');
-const {CLICK_PROVIDER,readClickOrder,sendClickOrder}=require('./click_delivery');
+const {CLICK_PROVIDER,readClickOrder,sendClickOrder,clickClientSerial}=require('./click_delivery');
 const {parseClickOrderResponse,classifyGetOrderFailure,resolveClickStatusTransition,nextClickSyncDecision}=require('./click_response');
 const {shippingStatus,isApiConfirmed,acceptanceStateForShipping}=require('./shipping_status');
 const {directoryPage}=require('./directory');
@@ -1176,13 +1176,15 @@ async function dispatchOrder(ref,user){
       requireOperationalProvider(c);
     }
     snapshot={...o,id:ref.id};
-    // Persist the deterministic Click merchant reference BEFORE the vendor call
-    // so any outcome (transport error, timeout, ambiguous/rejected response) can
-    // still be reconciled with a read-only getorder later. Click's Client_Serial
-    // is `VNX-<docId>` by default (see clickClientSerial), so it is known up
-    // front and never depends on the response.
+    // Persist the deterministic Click reference BEFORE the vendor call so any
+    // outcome (transport error, timeout, ambiguous/rejected response) can still
+    // be reconciled with a read-only getorder later. The reference is Click's
+    // Client_Serial — the field Click's portal labels «كود التاجر» — and is the
+    // Velnix sequential order number (e.g. `VNX-000001`), never the Firestore
+    // document id. It is therefore known up front and never depends on the
+    // response. An order that already carries a reference keeps it unchanged.
     const preRef=c.provider===CLICK_PROVIDER
-      ? (typeof o.clickOrderRef==='string'&&o.clickOrderRef.trim()?o.clickOrderRef.trim():`VNX-${ref.id}`)
+      ? (typeof o.clickOrderRef==='string'&&o.clickOrderRef.trim()?o.clickOrderRef.trim():clickClientSerial(o.clientSerial,o.orderNumber,ref.id))
       : null;
     persistedClickRef=preRef;
     tx.update(ref,{dispatchState:'sending',dispatchLockId:lockId,dispatchLockUntil:Timestamp.fromMillis(Date.now()+90000),

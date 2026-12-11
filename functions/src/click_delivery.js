@@ -30,10 +30,21 @@ function getOrderBodyByUserId(orderRef,clientCode) {
   return {Order_ID:ref,User_ID:userId};
 }
 const CLICK_AMBIGUOUS_CREATE_MESSAGE="The cast to value type 'System.Int64' failed";
-function clickClientSerial(value,orderId){
-  const raw=typeof value==='string'&&value.trim()?value.trim():`VNX-${orderId}`;
+// The value sent as Click's `Client_Serial` — the field Click's own portal
+// labels «كود التاجر» (English: Reference no). Velnix fills it with the
+// sequential order number (e.g. `VNX-000001`): it is unique per shipment, it is
+// short enough that Click never truncates it (its 25-character storage limit is
+// documented in CLICK_CLIENT_SERIAL_MAX), so the code stored at Click always
+// equals the one Velnix displays. It must not be derived from the Firestore
+// document id and must not be confused with the Click User_ID/client code
+// (number 1603), which lives in the company settings. A caller that supplies
+// its own `clientSerial` still wins.
+function clickClientSerial(value,orderNumber,orderId){
+  const supplied=typeof value==='string'&&value.trim()?value.trim():'';
+  const sequence=typeof orderNumber==='string'&&orderNumber.trim()?orderNumber.trim():'';
+  const raw=supplied||sequence||`VNX-${orderId}`;
   // Click stores only 25 characters. Silently truncating can merge two
-  // different references, so an overlong caller-supplied value is refused.
+  // different references, so an overlong value is refused.
   if(raw.length>CLICK_CLIENT_SERIAL_MAX)throw Error('invalid_click_client_serial');
   return raw;
 }
@@ -68,7 +79,7 @@ function setOrderBody(order,credentials) {
   return {
     User_Name:credentials.User_Name,
     User_Pass:credentials.User_Pass,
-    Client_Serial:clickClientSerial(order.clientSerial,order.id),
+    Client_Serial:clickClientSerial(order.clientSerial,order.orderNumber,order.id),
     Reciver_Name:clickText(order.customer,120,'invalid_click_receiver_name'),
     Reciver_Phone:clickPhone(order.phone),
     Reciver_Address:address,
@@ -176,15 +187,17 @@ async function sendClickOrder(company,order,credentials,transport=fetch){
   const result=classifySetOrderResponse(response.status,json);
   if(result.kind==='auth_required'){const e=new Error('click_auth_failed');e.code='click_auth_failed';e.httpStatus=response.status;throw e;}
   if(result.kind==='created'){
+    // Client_Serial (the «كود التاجر» field) is the value actually sent, so what
+    // Velnix stores always matches what Click stored.
     return {ok:true,clickOrderId:result.orderId,clickOrderRef:body.Client_Serial,
-      clickClientSerial:typeof order.clientSerial==='string'&&order.clientSerial.trim()?order.clientSerial.trim():body.Client_Serial};
+      clickClientSerial:body.Client_Serial};
   }
   if(result.kind==='ambiguous_creation'){
     const e=new Error('click_ambiguous_creation');e.code='click_ambiguous_creation';e.httpStatus=response.status;
     e.clickOrderRef=body.Client_Serial;
-    e.clickClientSerial=typeof order.clientSerial==='string'&&order.clientSerial.trim()?order.clientSerial.trim():body.Client_Serial;
+    e.clickClientSerial=body.Client_Serial;
     throw e;
   }
   const e=new Error('click_send_rejected');e.code='click_send_rejected';e.httpStatus=response.status;e.vendorMessage=result.message||null;throw e;
 }
-module.exports={CLICK_PROVIDER,CLICK_BASE,CLICK_CLIENT_SERIAL_MAX,CLICK_SETORDER_FIELDS,assertClickUrl,getOrderBody,getOrderBodyByUserId,setOrderBody,classifySetOrderResponse,isAmbiguousSetOrderOutcome,clickOrderIdFromSetOrderResponse,exerciseGetOrderRequest,readClickOrder,sendClickOrder,clickDelivery};
+module.exports={CLICK_PROVIDER,CLICK_BASE,CLICK_CLIENT_SERIAL_MAX,CLICK_SETORDER_FIELDS,assertClickUrl,getOrderBody,getOrderBodyByUserId,clickClientSerial,setOrderBody,classifySetOrderResponse,isAmbiguousSetOrderOutcome,clickOrderIdFromSetOrderResponse,exerciseGetOrderRequest,readClickOrder,sendClickOrder,clickDelivery};

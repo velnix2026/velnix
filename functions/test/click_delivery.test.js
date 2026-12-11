@@ -63,6 +63,22 @@ test('setorder builder emits exactly the twelve supplied fields and refuses an o
   assert.equal(body.Open_Shippment,false);
   assert.throws(()=>setOrderBody({id:'order-1',clientSerial:'VNX-CLICK-TEST-20261019-d4a0f8fb',customer:'Velnix API Test',phone:'0779557077',city:'عمان',area:'وسط',address:'شارع اختبار',description:'طرد اختبار',quantity:1,amountMinor:1000},{User_Name:'local-user',User_Pass:'local-pass'}),/invalid_click_client_serial/);
 });
+test('the «كود التاجر» field (Click Client_Serial) defaults to the sequential order number, never the Firestore id',()=>{
+  const creds={User_Name:'u',User_Pass:'p'};
+  const base={id:'0aBcDeFgHiJkLmNoPqRs',customer:'c',phone:'0779557077',city:'c',area:'a',address:'x',description:'d',quantity:1,amountMinor:1000};
+  // No clientSerial supplied: the printed sequential order number is used, so
+  // the code Click stores always equals the one Velnix shows.
+  const withNumber=setOrderBody({...base,orderNumber:'VNX-000001'},creds);
+  assert.equal(withNumber.Client_Serial,'VNX-000001');
+  assert.equal(withNumber.Client_Serial.includes(base.id),false,'the Firestore id must not leak into the merchant-code field');
+  assert.ok(withNumber.Client_Serial.length<=CLICK_CLIENT_SERIAL_MAX);
+  // A caller-supplied serial still wins over the order number.
+  assert.equal(setOrderBody({...base,orderNumber:'VNX-000001',clientSerial:'CUSTOM-1'},creds).Client_Serial,'CUSTOM-1');
+  // Only a legacy order with no order number falls back to the id form.
+  assert.equal(setOrderBody(base,creds).Client_Serial,'VNX-'+base.id);
+  // An overlong order number is refused, never silently truncated by Click.
+  assert.throws(()=>setOrderBody({...base,orderNumber:'X'.repeat(CLICK_CLIENT_SERIAL_MAX+1)},creds),/invalid_click_client_serial/);
+});
 test('the owner-approved mapping sends the Velnix JOD amount as a clean 3-decimal Ord_Amt',()=>{
   const creds={User_Name:'u',User_Pass:'p'};
   const base={id:'o',customer:'c',phone:'0779557077',city:'c',area:'a',address:'x',description:'d',quantity:1};
