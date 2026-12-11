@@ -72,44 +72,105 @@ void main() {
     });
   });
 
-  test('the printed voucher shows «وادي موسى» intact', () async {
-    final python = _findPythonWithPymupdf();
-    if (python == null) {
-      printOnFailure('pymupdf not available — skipping rendered check');
-      return;
-    }
-    final dir = Directory.systemTemp.createTempSync('velnix-arabic');
-    addTearDown(() => dir.deleteSync(recursive: true));
-
-    const order = <String, dynamic>{
-      'id': 'ARABICPROBE',
-      'orderNumber': 'VNX-000001',
-      'customer': 'محمد',
-      'phone': '0772711191',
-      'city': 'معان',
-      'area': 'وادي موسى',
-      'address': 'وادي موسى حي النوافلة',
-      'description': 'طقم شرعي',
-      'quantity': 1,
-      'paymentMethod': 'عند الاستلام',
-      'createdAt': '2026-12-01T08:45:40.549279Z',
-    };
-    final a5 = PdfPageFormat.a5;
-    final bytes = await OrderInvoicePdf.generateMany(
-      orders: [order],
-      format: PdfPageFormat(a5.height, a5.width, marginAll: a5.marginLeft),
-      printedBy: 'محمد',
-    );
-    final file = File('${dir.path}/label.pdf')..writeAsBytesSync(bytes);
-    final script = File('${dir.path}/check.py')
-      ..writeAsStringSync(_checkerScript);
-    final res = Process.runSync(python, [script.path, file.path]);
-    expect(
-      res.stdout.toString(),
-      contains('ALL_OK'),
-      reason: 'rendered output: ${res.stdout}\n${res.stderr}',
+  test('an A5-landscape single voucher shows «وادي موسى» intact', () async {
+    await _expectRendered(
+      orders: [
+        _probeOrder(
+          'VNX-000001',
+          area: 'وادي موسى',
+          address: 'وادي موسى حي النوافلة',
+        ),
+      ],
+      expectPages: 1,
+      single: true,
     );
   });
+
+  test('an A5-landscape bulk file renders every voucher intact', () async {
+    await _expectRendered(
+      orders: [
+        _probeOrder(
+          'VNX-000001',
+          area: 'وادي موسى',
+          address: 'وادي موسى حي النوافلة',
+        ),
+        _probeOrder(
+          'VNX-000002',
+          area: 'وادي موسى',
+          address: 'وادي موسى أي بي شي',
+        ),
+        _probeOrder(
+          'VNX-000003',
+          area: 'وادي موسى',
+          address: 'وادي موسى ماء سماء مسؤول',
+        ),
+        _probeOrder(
+          'VNX-000004',
+          area: 'وادي موسى',
+          address: 'وادي موسى دعا رضا بؤ',
+        ),
+      ],
+      expectPages: 4,
+    );
+  });
+}
+
+Map<String, dynamic> _probeOrder(
+  String orderNumber, {
+  required String area,
+  required String address,
+}) => <String, dynamic>{
+  'id': 'ARABICPROBE-$orderNumber',
+  'orderNumber': orderNumber,
+  'customer': 'محمد',
+  'phone': '0772711191',
+  'city': 'معان',
+  'area': area,
+  'address': address,
+  'description': 'طقم شرعي',
+  'quantity': 1,
+  'paymentMethod': 'عند الاستلام',
+  'createdAt': '2026-12-01T08:45:40.549279Z',
+};
+
+/// Renders [orders] (single voucher when [single], otherwise one page per
+/// order) on A5 landscape and checks every page with pymupdf. Skipped only when
+/// pymupdf is unavailable on this host.
+Future<void> _expectRendered({
+  required List<Map<String, dynamic>> orders,
+  required int expectPages,
+  bool single = false,
+}) async {
+  final python = _findPythonWithPymupdf();
+  if (python == null) {
+    printOnFailure('pymupdf not available — skipping rendered check');
+    return;
+  }
+  final dir = Directory.systemTemp.createTempSync('velnix-arabic');
+  addTearDown(() => dir.deleteSync(recursive: true));
+
+  final a5 = PdfPageFormat.a5;
+  final format = PdfPageFormat(a5.height, a5.width, marginAll: a5.marginLeft);
+  final bytes = single
+      ? await OrderInvoicePdf.generate(
+          order: orders.first,
+          format: format,
+          printedBy: 'محمد',
+        )
+      : await OrderInvoicePdf.generateMany(
+          orders: orders,
+          format: format,
+          printedBy: 'محمد',
+        );
+  final file = File('${dir.path}/label.pdf')..writeAsBytesSync(bytes);
+  final script = File('${dir.path}/check.py')
+    ..writeAsStringSync(_checkerScript);
+  final res = Process.runSync(python, [script.path, file.path, '$expectPages']);
+  expect(
+    res.stdout.toString(),
+    contains('ALL_OK'),
+    reason: 'rendered output: ${res.stdout}\n${res.stderr}',
+  );
 }
 
 String? _findPythonWithPymupdf() {
@@ -125,13 +186,15 @@ String? _findPythonWithPymupdf() {
   return null;
 }
 
-/// Renders the label and asserts the words are present and that no Arabic
+/// Renders every page and asserts the words are present and that no Arabic
 /// letter was drawn with a zero advance width (the signature of the lost «ي»).
 const String _checkerScript = r'''
 import sys, unicodedata
 import pymupdf
 
 DIACRITICS = set(range(0x064B, 0x0653)) | {0x0670, 0x06D6, 0x06DC}
+EVERY_PAGE = ['وادي موسى']
+FIRST_PAGE = ['وادي موسى حي النوافلة']
 
 def canon(s):
     s = unicodedata.normalize('NFKC', s)
@@ -139,19 +202,24 @@ def canon(s):
                    if unicodedata.category(c) != 'Cf' and not c.isspace())
 
 doc = pymupdf.open(sys.argv[1])
-page = doc[0]
-text = canon(page.get_text())
+expected_pages = int(sys.argv[2])
 problems = []
-for needle in ['وادي موسى', 'وادي موسى حي النوافلة']:
-    if canon(needle) not in text:
-        problems.append('missing %r' % needle)
-for block in page.get_text('rawdict')['blocks']:
-    for line in block.get('lines', []):
-        for span in line['spans']:
-            for ch in span['chars']:
-                cp = ord(ch['c'])
-                if (0x0600 <= cp <= 0x06FF and cp not in DIACRITICS
-                        and ch['bbox'][2] - ch['bbox'][0] <= 0.0001):
-                    problems.append('zero-width Arabic U+%04X' % cp)
-sys.stdout.write('PROBLEMS: ' + '; '.join(problems) if problems else 'ALL_OK')
+if doc.page_count != expected_pages:
+    problems.append('page_count %d != %d' % (doc.page_count, expected_pages))
+for index, page in enumerate(doc):
+    text = canon(page.get_text())
+    for needle in EVERY_PAGE + (FIRST_PAGE if index == 0 else []):
+        if canon(needle) not in text:
+            problems.append('page %d missing %r' % (index, needle))
+    for block in page.get_text('rawdict')['blocks']:
+        for line in block.get('lines', []):
+            for span in line['spans']:
+                for ch in span['chars']:
+                    cp = ord(ch['c'])
+                    if ((0x0600 <= cp <= 0x06FF or 0xFB50 <= cp <= 0xFEFF)
+                            and cp not in DIACRITICS
+                            and ch['bbox'][2] - ch['bbox'][0] <= 0.0001):
+                        problems.append('page %d zero-width Arabic U+%04X'
+                                        % (index, cp))
+print('PROBLEMS: ' + '; '.join(problems) if problems else 'ALL_OK')
 ''';
